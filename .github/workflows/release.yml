@@ -1,7 +1,7 @@
 name: Build and release
 on:
   push:
-    branches: [master, ci]
+    branches: [master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -79,7 +79,15 @@ jobs:
           done
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("../Cargo.toml","rb"))["package"]["version"])')
           tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          if previous=$(gh release view "$tag" --json targetCommitish --jq .targetCommitish 2>/dev/null); then
+            if [[ "$previous" == "$GITHUB_SHA" ]]; then
+              echo "$tag already published for this commit"
+              exit 0
+            fi
             tag="$tag-build.$GITHUB_RUN_NUMBER"
+          fi
+          if [[ "$(gh release view "$tag" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)" == "$GITHUB_SHA" ]]; then
+            echo "$tag already published for this commit"
+            exit 0
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "LeafPDF $tag" --generate-notes --latest leafpdf-*
