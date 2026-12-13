@@ -80,8 +80,7 @@ pub fn inline(page:&Image, f:Frame, format:&str, row:usize, id:u32) -> Result<Ve
     Ok(out)
 }
 
-// Built-in half-block renderer for Apple Terminal without external tools.
-#[cfg(not(target_os="linux"))]
+// Half-block fallback for terminals without graphics protocols.
 pub fn symbols(page:&Image, f:Frame) -> Vec<u8> {
     let mut out = Vec::new();
     let cw = f.cell_w as usize;

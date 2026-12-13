@@ -9,7 +9,6 @@ pub type Download = File;
 pub struct Download { _file:File, path:PathBuf }
 use std::{
     env, num::NonZeroU16, fs::{self, File, OpenOptions}, io::{self, IsTerminal, Read},
-
     path::{Path, PathBuf}, process::{Command, Stdio},
 };
 
@@ -109,6 +108,21 @@ fn copy_pdf(mut input:impl Read) -> Result<Download> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(windows)]
+    fn download_can_be_reopened_and_is_removed_on_close() {
+        let data = b"%PDF-test";
+        let src = Source::Download(copy_pdf(&data[..]).unwrap());
+        let path = src.path();
+        assert!(path.is_file());
+        #[cfg(windows)]
+        {
+            assert_eq!(fs::read(&path).unwrap(),data);
+            drop(src);
+            assert!(!path.exists());
+            assert!(remote_path(r"C:\docs\file.pdf").is_none());
+        }
+    }
     #[test]
     fn recognizes_ssh_aliases_and_local_paths() {
         assert_eq!(remote_path("work:report.pdf"), Some(("work","report.pdf")));

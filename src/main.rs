@@ -374,7 +374,12 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
     let feed = std::thread::spawn(move || input.write_all(&image));
     let out = child.wait_with_output()?;
     let sent = feed.join().map_err(|_| "Render worker failed")?;
-    if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned().into()); }
+    // Older Chafa versions lack the viewport options. Keep the page visible
+    // using the same in-process renderer as the other platforms.
+    if !out.status.success() {
+        let bytes = graphics::symbols(&page,f);
+        return Ok(Rendered { area, bytes, scroll_step, pan_step, full });
+    }
     sent?;
     let mut bytes = Vec::new();
     for (i,line) in out.stdout.split(|&b| b==b'\n').take((f.rows-1) as usize).enumerate() {
