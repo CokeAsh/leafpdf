@@ -5,7 +5,6 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" { return; }
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
-        "x86_64" => "x86_64",
         _ => panic!("Unsupported Mac architecture"),
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

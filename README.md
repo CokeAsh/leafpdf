@@ -4,7 +4,7 @@
 
 ## macOS
 
-Apple Silicon 和 Intel Mac 使用同一个 [通用版可执行文件](https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-macos)。使用系统 PDFKit、Core Graphics 和 zlib，无需 Homebrew 或其他 PDF 工具。
+仅支持 Apple Silicon（arm64）。下载 [macOS 可执行文件](https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-macos)。使用系统 PDFKit、Core Graphics 和 zlib，无需 Homebrew 或其他 PDF 工具。
 
 ```sh
 curl -fL https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-macos -o leafpdf

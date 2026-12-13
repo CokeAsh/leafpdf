@@ -1,7 +1,6 @@
 name: macOS
 on:
-  push:
-    branches: [main, macos]
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,21 +8,13 @@ env:
   MACOSX_DEPLOYMENT_TARGET: '12.0'
 jobs:
   native:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - run: test "$(uname -m)" = "arm64"
       - run: cargo build --release
       - run: |
           PYTHONPATH=tests python3 -c 'from pathlib import Path; from fixture import fixture; fixture(Path("test.pdf"),True)'
@@ -37,30 +28,13 @@ jobs:
           done
           exit "$status"
       - run: |
-          cp target/release/leafpdf leafpdf-${{ matrix.arch }}
-          otool -L leafpdf-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mac-${{ matrix.arch }}
-          path: leafpdf-${{ matrix.arch }}
-  universal:
-    needs: native
-    runs-on: macos-15
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: mac-*
-          merge-multiple: true
-      - run: |
-          lipo -create leafpdf-arm64 leafpdf-x86_64 -output leafpdf-macos
-          chmod +x leafpdf-macos
-          codesign --force --sign - leafpdf-macos
+          cp target/release/leafpdf leafpdf-macos
           codesign --verify --strict leafpdf-macos
-          lipo leafpdf-macos -verify_arch arm64 x86_64
+          test "$(lipo leafpdf-macos -archs)" = arm64
           ./leafpdf-macos --version
           shasum -a 256 leafpdf-macos > leafpdf-macos.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: universal
+          name: macos
           path: leafpdf-macos*
+          if-no-files-found: error
