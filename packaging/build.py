@@ -68,7 +68,7 @@ def assemble(app):
     for tool in binaries[1:]:
         (app/"tools"/tool.name).symlink_to("../leafpdf")
     notices(app, [*deps,*binaries[1:]])
-    for path in ["README.md","Cargo.toml"]:
+    for path in ["README.md","Cargo.toml","build.rs"]:
         shutil.copy2(ROOT/path,app/path)
     for directory in ["src","packaging"]:
         shutil.copytree(ROOT/directory,app/directory,ignore=shutil.ignore_patterns("__pycache__"))

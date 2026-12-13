@@ -3,12 +3,16 @@ use sidebar::{Mode,Sidebar};
 mod source;
 mod png;
 mod graphics;
+mod layout;
+#[cfg_attr(target_os="macos",path="macos.rs")]
 mod pdf;
 mod sixel;
 use pdf::Document;
+#[cfg(not(target_os="macos"))]
+use std::process::{Command, Stdio};
 use std::{
     collections::VecDeque, env, fs::{File, OpenOptions}, io::{self, Read, Write},
-    os::fd::AsRawFd, path::{Path, PathBuf}, process::{Command, Stdio},
+    os::fd::AsRawFd, path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex},
 };
 
@@ -21,6 +25,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 #[repr(C)]
 #[derive(Default)]
 struct WinSize { rows: u16, cols: u16, xp: u16, yp: u16 }
+#[cfg(not(target_os="macos"))]
 // Linux generic termios ABI (including x86_64 and aarch64).
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -30,14 +35,31 @@ struct Termios {
 #[repr(C)]
 struct PollFd { fd:i32, events:i16, revents:i16 }
 extern "C" {
+    #[cfg(not(target_os="macos"))]
     fn tcgetattr(fd:i32, state:*mut Termios) -> i32;
+    #[cfg(not(target_os="macos"))]
     fn tcsetattr(fd:i32, action:i32, state:*const Termios) -> i32;
+    #[cfg(not(target_os="macos"))]
     fn cfmakeraw(state:*mut Termios);
-    fn poll(fds:*mut PollFd, count:usize, timeout:i32) -> i32;
+    fn poll(fds:*mut PollFd, count:PollCount, timeout:i32) -> i32;
+    #[cfg(target_os="macos")]
+    fn leaf_raw(fd:i32) -> Termios;
+    #[cfg(target_os="macos")]
+    fn leaf_restore(fd:i32,saved:Termios);
+    #[cfg(target_os="macos")]
+    fn leaf_size(fd:i32,size:*mut WinSize) -> i32;
+    #[cfg(not(target_os="macos"))]
     fn ioctl(fd: i32, request: usize, ...) -> i32;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
 }
 extern "C" fn stop(_: i32) { STOP.store(true, Ordering::Relaxed); }
+
+#[cfg(target_os="macos")]
+type Termios = *mut std::ffi::c_void;
+#[cfg(target_os="macos")]
+type PollCount = u32;
+#[cfg(not(target_os="macos"))]
+type PollCount = usize;
 
 struct Terminal { tty: File, saved: Termios, queued: VecDeque<u8> }
 
@@ -55,6 +77,12 @@ impl Terminal {
         let tty = OpenOptions::new().read(true).write(true).open("/dev/tty")
             .map_err(|_| "No interactive terminal. For a remote command use ssh -t.")?;
         let fd = tty.as_raw_fd();
+        #[cfg(target_os="macos")]
+        let saved = unsafe { leaf_raw(fd) };
+        #[cfg(target_os="macos")]
+        if saved.is_null() { return Err(io::Error::last_os_error().into()); }
+        #[cfg(not(target_os="macos"))]
+        let saved = {
         let mut saved = Termios::default();
         if unsafe { tcgetattr(fd,&mut saved) } != 0 { return Err(io::Error::last_os_error().into()); }
         let mut raw = saved;
@@ -62,6 +90,8 @@ impl Terminal {
         raw.cc[5] = 2; // VTIME: wake every 200 ms to detect resizing.
         raw.cc[6] = 0; // VMIN
         if unsafe { tcsetattr(fd,0,&raw) } != 0 { return Err(io::Error::last_os_error().into()); }
+        saved
+        };
         let mut t = Self { saved, tty, queued: VecDeque::new() };
         t.tty.write_all(b"\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h")?;
         unsafe { signal(1, stop); signal(15, stop); }
@@ -69,7 +99,11 @@ impl Terminal {
     }
     fn size(&self) -> WinSize {
         let mut s = WinSize::default();
-        if unsafe { ioctl(self.tty.as_raw_fd(), 0x5413, &mut s as *mut WinSize) } == 0
+        #[cfg(target_os="macos")]
+        let rc = unsafe { leaf_size(self.tty.as_raw_fd(), &mut s) };
+        #[cfg(not(target_os="macos"))]
+        let rc = unsafe { ioctl(self.tty.as_raw_fd(), 0x5413, &mut s as *mut WinSize) };
+        if rc == 0
             && s.cols > 0 && s.rows > 0 { s }
         else { WinSize { cols:80, rows:24, ..WinSize::default() } }
     }
@@ -130,10 +164,14 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = self.tty.write_all(b"\x1b[?2026l\x1b[?1006l\x1b[?1002l\x1b[0m\x1b[?25h\x1b[?1049l");
+        #[cfg(target_os="macos")]
+        unsafe { leaf_restore(self.tty.as_raw_fd(),self.saved); }
+        #[cfg(not(target_os="macos"))]
         unsafe { tcsetattr(self.tty.as_raw_fd(),0,&self.saved); }
     }
 }
 
+#[cfg(not(target_os="macos"))]
 fn extract_text(file: &Path) -> Result<String> {
     // Pass the opened file to the child, including anonymous stdin copies.
     let out = Command::new("pdftotext").env("LC_ALL", "C")
@@ -300,6 +338,10 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
         } else { graphics::inline(&page,f,format,1,std::process::id())? };
         return Ok(Rendered { area, bytes, scroll_step, pan_step, full });
     }
+    #[cfg(target_os="macos")]
+    let bytes = graphics::symbols(&page,f);
+    #[cfg(not(target_os="macos"))]
+    let bytes = {
     let viewport = format!("{}x{}", f.cols, f.rows-1);
     let image = page.png(false)?;
     let mut encoder = Command::new("chafa");
@@ -319,6 +361,8 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
         write!(bytes,"\x1b[{};{}H",i+1,f.inset+1)?;
         bytes.extend_from_slice(line);
     }
+    bytes
+    };
     Ok(Rendered { area, bytes, scroll_step, pan_step, full })
 }
 
@@ -584,7 +628,10 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                     let q = String::from_utf8_lossy(q).to_string();
                     query = None;
                     if search_text.is_none() {
-                        search_text = Some(extract_text(file)?);
+                        #[cfg(target_os="macos")]
+                        { search_text = Some(doc.text()); }
+                        #[cfg(not(target_os="macos"))]
+                        { search_text = Some(extract_text(file)?); }
                     }
                     search_pages = hits(search_text.as_deref().unwrap_or(""), &q);
                     if let Some(page) = search_pages.iter().copied().find(|p| *p >= f.page)
@@ -730,7 +777,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             Some("--licenses") => { print!("{}", include_str!("../licenses/libdeflate.txt")); return Ok(()); }
-            Some("-V" | "--version") => { println!("leafpdf 0.1.3"); return Ok(()); }
+            Some("-V" | "--version") => { println!("leafpdf 0.1.4"); return Ok(()); }
             Some("-P" | "--port") => {
                 port = Some(args.next().and_then(|s| s.to_str()?.parse::<std::num::NonZeroU16>().ok())
                     .ok_or("Expected SSH port 1-65535 after -P")?);

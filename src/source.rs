@@ -36,7 +36,10 @@ impl Source {
     pub fn path(&self) -> PathBuf {
         match self {
             Self::Local(path) => path.clone(),
-            Self::Download(file) => PathBuf::from(format!("/proc/self/fd/{}",file.as_raw_fd())),
+            Self::Download(file) => {
+                let root = if cfg!(target_os="macos") { "/dev/fd" } else { "/proc/self/fd" };
+                PathBuf::from(format!("{root}/{}",file.as_raw_fd()))
+            }
         }
     }
 }

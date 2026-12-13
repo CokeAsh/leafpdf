@@ -1,0 +1,62 @@
+name: macOS
+on:
+  push:
+    branches: [main, macos]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  MACOSX_DEPLOYMENT_TARGET: '12.0'
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - run: cargo build --release
+      - run: cargo test
+      - name: Run terminal tests
+        run: |
+          python3 tests/smoke.py
+          python3 tests/protocols.py
+          python3 tests/sidebar.py
+          python3 tests/remote.py
+      - run: |
+          cp target/release/leafpdf leafpdf-${{ matrix.arch }}
+          otool -L leafpdf-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.arch }}
+          path: leafpdf-${{ matrix.arch }}
+  universal:
+    needs: native
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mac-*
+          merge-multiple: true
+      - run: |
+          lipo -create leafpdf-arm64 leafpdf-x86_64 -output leafpdf-macos
+          chmod +x leafpdf-macos
+          codesign --force --sign - leafpdf-macos
+          codesign --verify --strict leafpdf-macos
+          lipo -verify_arch arm64 x86_64 leafpdf-macos
+          ./leafpdf-macos --version
+          shasum -a 256 leafpdf-macos > leafpdf-macos.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: universal
+          path: leafpdf-macos*

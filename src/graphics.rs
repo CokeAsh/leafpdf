@@ -22,7 +22,7 @@ pub fn select(requested:&str) -> Result<&'static str> {
         || has("ITERM_SESSION_ID") || has("WEZTERM_PANE") {
         Ok("iterm2")
     } else {
-        Ok("sixels")
+        if program == "apple_terminal" { Ok("symbols") } else { Ok("sixels") }
     }
 }
 
@@ -78,4 +78,40 @@ pub fn inline(page:&Image, f:Frame, format:&str, row:usize, id:u32) -> Result<Ve
         }
     }
     Ok(out)
+}
+
+// Built-in half-block renderer for Apple Terminal without external tools.
+#[cfg(target_os="macos")]
+pub fn symbols(page:&Image, f:Frame) -> Vec<u8> {
+    let mut out = Vec::new();
+    let cw = f.cell_w as usize;
+    let ch = f.cell_h as usize;
+    let pixels = page.pixels();
+    for (row,y) in (0..page.height).step_by(ch).enumerate() {
+        write!(out,"\x1b[{};{}H",row+1,page.left).unwrap();
+        let mut prev = None;
+        for x in (0..page.width).step_by(cw) {
+            let shade = |start:usize,end:usize| {
+                let mut total = 0usize;
+                let n = (page.width-x).min(cw);
+                let end = end.min(page.height);
+                if start >= end { return 255; }
+                for iy in start..end {
+                    let offset = iy*page.width+x;
+                    for &p in &pixels[offset..offset+n] {
+                        total += (((p>>16)&255)*3 + ((p>>8)&255)*6 + (p&255)) as usize;
+                    }
+                }
+                232+((total*23)/(10*n*(end-start))) as u8
+            };
+            let pair = (shade(y,y+ch/2),shade(y+ch/2,y+ch));
+            if prev != Some(pair) {
+                write!(out,"\x1b[38;5;{};48;5;{}m",pair.0,pair.1).unwrap();
+                prev = Some(pair);
+            }
+            out.extend_from_slice("▀".as_bytes());
+        }
+        out.extend_from_slice(b"\x1b[0m");
+    }
+    out
 }

@@ -1,8 +1,10 @@
 // PNG for direct terminal transport. A fixed no-filter scanline layout and
 // fast DEFLATE keep encoding cost low for pages with large flat regions.
 use super::{pdf::Image, Result};
+#[cfg(not(target_os="macos"))]
 use std::ffi::c_void;
 
+#[cfg(not(target_os="macos"))]
 #[link(name="deflate", kind="static")]
 extern "C" {
     fn libdeflate_alloc_compressor(level:i32) -> *mut c_void;
@@ -13,12 +15,23 @@ extern "C" {
     fn libdeflate_crc32(crc:u32, bytes:*const u8, len:usize) -> u32;
 }
 
+#[cfg(target_os="macos")]
+#[link(name="z")]
+extern "C" {
+    fn compressBound(len:usize) -> usize;
+    fn compress2(out:*mut u8,len:*mut usize,data:*const u8,input:usize,level:i32) -> i32;
+    fn crc32(crc:usize,ptr:*const u8,len:u32) -> usize;
+}
+
 fn chunk(png:&mut Vec<u8>, name:&[u8;4], data:&[u8]) {
     png.extend_from_slice(&(data.len() as u32).to_be_bytes());
     let start = png.len();
     png.extend_from_slice(name);
     png.extend_from_slice(data);
     let block = &png[start..];
+    #[cfg(target_os="macos")]
+    let crc = unsafe { crc32(0,block.as_ptr(),block.len() as u32) as u32 };
+    #[cfg(not(target_os="macos"))]
     let crc = unsafe { libdeflate_crc32(0,block.as_ptr(),block.len()) };
     png.extend_from_slice(&crc.to_be_bytes());
 }
@@ -42,6 +55,17 @@ impl Image {
         }
         // Each render thread owns its compressor. Input and output buffers
         // are disjoint and live through the call. Only encoded bytes are read.
+        #[cfg(target_os="macos")]
+        let compressed = unsafe {
+            let mut len = compressBound(raw.len());
+            let mut buf = Vec::with_capacity(len);
+            if compress2(buf.as_mut_ptr(),&mut len,raw.as_ptr(),raw.len(),if compact { 5 } else { 1 }) != 0 {
+                return Err("PNG compression failed".into());
+            }
+            buf.set_len(len);
+            buf
+        };
+        #[cfg(not(target_os="macos"))]
         let compressed = unsafe {
             let c = libdeflate_alloc_compressor(if compact { 5 } else { 1 });
             if c.is_null() { return Err("Cannot allocate PNG compressor".into()); }
