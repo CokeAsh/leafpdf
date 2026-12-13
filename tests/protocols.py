@@ -95,6 +95,13 @@ def exercise(binary, path, env, args, protocol):
         assert second[:2] == (1783, 1260), second[:2]
         assert frame(b"k") == first
         os.write(fd, b"q")
+        # Darwin drains the slave on close. Read the reset before waiting.
+        tail = bytearray()
+        while b"\x1b[?1049l" not in tail:
+            assert select.select([fd],[],[],5)[0], tail[-200:]
+            part = os.read(fd,65536)
+            assert part, tail[-200:]
+            tail.extend(part)
         _, status = os.waitpid(pid, 0)
         pid = None
         assert status == 0

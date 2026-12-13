@@ -63,7 +63,14 @@ def exercise(binary,path,protocol,bookmarks):
         resize(100,36)
         frame(None,b"Pages")
         frame(b"\x1b",b"2/3  zoom")
-        os.write(fd,b"q")
+        os.write(fd, b"q")
+        # Darwin drains the slave on close. Read the reset before waiting.
+        tail = bytearray()
+        while b"\x1b[?1049l" not in tail:
+            assert select.select([fd],[],[],5)[0], tail[-200:]
+            part = os.read(fd,65536)
+            assert part, tail[-200:]
+            tail.extend(part)
         _,status=os.waitpid(pid,0)
         pid=None
         assert status==0

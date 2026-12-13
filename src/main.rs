@@ -854,3 +854,26 @@ mod tests {
         assert_eq!(hits("甲\x0c乙", "乙"), vec![2]);
     }
 }
+
+#[cfg(all(test,any(windows,target_os="macos")))]
+#[test]
+fn native_pdf() {
+    let Some(path) = env::var_os("LEAFPDF_FIXTURE") else { return };
+    let doc = Document::open(Path::new(&path)).unwrap();
+    assert_eq!(doc.count(),3);
+    let mut f = Frame { inset:0,page:1,cols:104,rows:38,zoom:4,x:5000,y:0,
+        fit_width:false,compact:false,cell_w:14,cell_h:27 };
+    let a = doc.draw(f).unwrap();
+    f.y = a.scroll_step;
+    let b = doc.draw(f).unwrap();
+    for page in [&a,&b] {
+        let ink = page.pixels().chunks(page.width).map(|row| row.iter().filter(|p| **p & 0xffffff != 0xffffff).count()).collect::<Vec<_>>();
+        println!("page {:?}, viewport {}x{}, ink {:?}..{:?}",page.full,page.width,page.height,ink.iter().position(|&n|n>0),ink.iter().rposition(|&n|n>0));
+    }
+    assert!(a.pixels() != b.pixels());
+    assert!(a.png(false).unwrap().len() > 100);
+    assert_eq!(hits(&doc.text(),"charlie"),[3]);
+    let outline = doc.outline();
+    assert_eq!(outline.len(),3);
+    assert_eq!(outline[1].page,Some(2));
+}

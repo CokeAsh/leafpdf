@@ -25,7 +25,9 @@ jobs:
           persist-credentials: false
       - run: test "$(uname -m)" = "${{ matrix.arch }}"
       - run: cargo build --release
-      - run: cargo test
+      - run: |
+          PYTHONPATH=tests python3 -c 'from pathlib import Path; from fixture import fixture; fixture(Path("test.pdf"),True)'
+          LEAFPDF_FIXTURE=test.pdf cargo test -- --nocapture
       - name: Run terminal tests
         run: |
           status=0
