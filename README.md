@@ -1,6 +1,6 @@
 # LeafPDF
 
-用 Rust 写的终端 PDF 阅读器，适用于 macOS、Linux 和 WSL，支持通过 SSH 打开远程文件。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
+用 Rust 写的终端 PDF 阅读器，适用于 Windows、macOS、Linux 和 WSL，支持通过 SSH 打开远程文件。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
 
 ## macOS
 
@@ -15,6 +15,17 @@ chmod +x leafpdf
 在 iTerm2、WezTerm、Kitty、Ghostty 或 Rex 中查看图形页面。系统自带的 Terminal.app 默认显示灰度字符预览。支持 `t` 缩略图、`o` 大纲、`/` 搜索、鼠标拖动和 SSH 阅读。下载文件采用本地临时签名，没有 Apple 开发者签名或公证。可从 [Releases](https://github.com/CokeAsh/leafpdf/releases/latest) 获取 SHA-256 校验文件。
 
 从源码编译需要 Rust 和 Xcode Command Line Tools。在项目目录执行 `cargo build --release`，Cargo 会自动编译 Objective-C 接口。
+
+## Windows x64
+
+下载 [Windows 压缩包](https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-windows-x86_64.zip)，解压后保留同目录下的两个 DLL。在支持 Sixel 的 Windows Terminal 中执行以下 PowerShell 命令。
+
+```powershell
+.\leafpdf.exe .\report.pdf
+.\leafpdf.exe -P 223 user@host:~/report.pdf
+```
+
+远程阅读需要系统提供 `ssh.exe`。终端无法显示图片时加 `--symbols`。Windows 版使用 PDFium 渲染和搜索，支持缩略图与书签。源码构建需要 x64 MSVC Rust 工具链、Python 3 和 PowerShell 7，运行 `./packaging/windows.ps1` 会下载并校验依赖、执行测试和打包。
 
 ## Linux x86_64 便携版
 
@@ -65,7 +76,7 @@ cargo build --release
 | 在哪里运行 | 命令 | 传输内容 |
 |---|---|---|
 | 登录服务器后 | `leafpdf report.pdf` | 按需传输渲染后的页面，自动启用省流量模式 |
-| 本地 macOS、Linux 或 WSL | `leafpdf work:report.pdf` | 启动时下载一次 PDF，后续交互全部在本地完成 |
+| 本地 Windows、macOS、Linux 或 WSL | `leafpdf work:report.pdf` | 启动时下载一次 PDF，后续交互全部在本地完成 |
 
 没有别名时使用 `leafpdf user@host:/path/report.pdf`。自定义 SSH 端口时可用 `leafpdf -P 223 user@host:~/Documents/report.pdf`。相对路径从远端登录目录开始，带空格时给整个参数加引号，如 `leafpdf "work:Documents/课程 说明.pdf"`。已有的同名本地文件优先。直接读取远端 PDF 使用本机的 OpenSSH 客户端和现有 SSH 配置，服务器只需要能执行 `cat`，无需安装 LeafPDF。使用前请确认允许将文件传到本机。
 
@@ -89,7 +100,7 @@ cargo build --release
 ssh -T user@host 'cat -- /path/to/report.pdf' | ./target/release/leafpdf -
 ```
 
-此方式先传完整文件，再在本地显示。翻页、搜索和拖动不再依赖 SSH。输入会写入已取消目录链接的本地临时文件，退出时释放。需要可用的文件描述符目录（Linux 的 `/proc/self/fd` 或 macOS 的 `/dev/fd`）、控制终端和足够的本地临时空间。文件很大或只读一两页时，直接在服务器上运行可能更快。
+此方式先传完整文件，再在本地显示。翻页、搜索和拖动不再依赖 SSH。临时文件在退出时释放。Linux 使用 `/proc/self/fd`，macOS 使用 `/dev/fd`，Windows 使用关闭时自动删除的文件。需要控制终端和足够的本地临时空间。文件很大或只读一两页时，直接在服务器上运行可能更快。
 
 ## 终端图形协议
 
@@ -172,3 +183,7 @@ python3 tests/benchmark.py --pdf report.pdf --runs 20 target/release/leafpdf
 使用 `--protocol sixel|kitty|iterm2` 指定基准测试的输出协议。`--drag` 在每轮缩放后测量 15 次拖动，并统计整屏清除次数。
 
 `--mbps 10 --rtt 40` 模拟 10 Mbit/s 带宽和 40 ms 往返延迟并设置 SSH 会话标识。此时统计包括模拟传输时间，不包含实际 SSH 加密、压缩、网络抖动或终端绘制。
+
+## 自动发布
+
+合入或推送到 `master` 时，GitHub Actions 分别构建 Linux x86_64、macOS arm64 和 Windows x64。三端测试和文件校验全部通过后，自动发布到 [GitHub Releases](https://github.com/CokeAsh/leafpdf/releases)。版本号取自 Cargo.toml，版本已存在时追加 `-build.运行编号`。拉取请求和手动构建只执行验证。
