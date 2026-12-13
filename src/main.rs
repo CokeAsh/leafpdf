@@ -1,3 +1,5 @@
+mod sidebar;
+use sidebar::{Mode,Sidebar};
 mod source;
 mod png;
 mod graphics;
@@ -11,7 +13,7 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "b 省流量  左键拖动  Ctrl+滚轮 缩放  z 滚轮模式  f 适宽/整页  w Windows Terminal  j/k 翻页  gg/G 首/末页  数字+G 跳页  +/- 缩放  方向键/HJKL 平移  / 搜索  ? 帮助  q 退出";
+const HELP: &str = "t 缩略图  o 大纲  Tab 焦点  Enter 跳转  Esc 关闭  b 省流量  左键拖动  Ctrl+滚轮 缩放  z 滚轮模式  f 适宽/整页  w Windows Terminal  j/k 翻页  gg/G 首/末页  数字+G 跳页  +/- 缩放  方向键/HJKL 平移  / 搜索  ? 帮助  q 退出";
 const ZOOM: [f64; 13] = [1.,1.4,2.,2.8,4.,5.6,8.,11.2,16.,22.4,32.,44.8,64.];
 const CACHE: usize = 6;
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -145,7 +147,7 @@ fn extract_text(file: &Path) -> Result<String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Frame { page: usize, cols: u16, rows: u16, zoom: u8, x: usize, y: usize, fit_width: bool, compact: bool, cell_w: u16, cell_h: u16 }
+struct Frame { inset:u16, page: usize, cols: u16, rows: u16, zoom: u8, x: usize, y: usize, fit_width: bool, compact: bool, cell_w: u16, cell_h: u16 }
 
 // SGR mouse coordinates are one-based character cells.
 #[derive(Debug, PartialEq)]
@@ -269,7 +271,8 @@ impl Area {
         }
         if self.height < old.height {
             for row in (self.height/ch+1)..=old.height.div_ceil(ch) {
-                write!(out,"\x1b[{row};1H\x1b[2K").unwrap();
+                if f.inset == 0 { write!(out,"\x1b[{row};1H\x1b[2K").unwrap(); }
+                else { write!(out,"\x1b[{row};{}H\x1b[K",f.inset+1).unwrap(); }
             }
         }
     }
@@ -284,7 +287,8 @@ struct Rendered {
 }
 
 fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
-    let page = doc.draw(f)?;
+    let mut page = doc.draw(f)?;
+    page.left += usize::from(f.inset);
     // Store the step with the raster so cached pages scroll by the same amount.
     let scroll_step = page.scroll_step;
     let pan_step = page.pan_step;
@@ -292,8 +296,8 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
     let area = Area { left:page.left, width:page.width, height:page.height };
     if format != "symbols" {
         let bytes = if format == "sixels" {
-            sixel::encode(page.pixels(), page.width, page.height, page.left, f.compact)
-        } else { graphics::inline(&page,f,format)? };
+            sixel::encode(page.pixels(), page.width, page.height, page.left, 1, f.compact)
+        } else { graphics::inline(&page,f,format,1,std::process::id())? };
         return Ok(Rendered { area, bytes, scroll_step, pan_step, full });
     }
     let viewport = format!("{}x{}", f.cols, f.rows-1);
@@ -311,7 +315,10 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
     if !out.status.success() { return Err(String::from_utf8_lossy(&out.stderr).into_owned().into()); }
     sent?;
     let mut bytes = Vec::new();
-    for c in out.stdout { if c == b'\n' { bytes.push(b'\r'); } bytes.push(c); }
+    for (i,line) in out.stdout.split(|&b| b==b'\n').take((f.rows-1) as usize).enumerate() {
+        write!(bytes,"\x1b[{};{}H",i+1,f.inset+1)?;
+        bytes.extend_from_slice(line);
+    }
     Ok(Rendered { area, bytes, scroll_step, pan_step, full })
 }
 
@@ -392,7 +399,8 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     let count = doc.count();
     if count == 0 { return Err("No PDF pages".into()); }
     let mut t = Terminal::open()?;
-    let mut f = Frame { page:1, cols:0, rows:0, zoom:0, x:5000, y:0, fit_width:false, compact, cell_w:10, cell_h:20 };
+    let mut f = Frame { inset:0, page:1, cols:0, rows:0, zoom:0, x:5000, y:0, fit_width:false, compact, cell_w:10, cell_h:20 };
+    let mut side = Sidebar::default();
     let mut fit_override = None;
     let mut scroll_step = 0;
     let mut pan_step = 0;
@@ -414,7 +422,7 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     let mut search_text = None::<String>;
     let mut notice = String::new();
     let mut needs_status = true;
-    
+
     while !STOP.load(Ordering::Relaxed) {
         let size = t.size();
         let geometry = (size.cols,size.rows,size.xp,size.yp);
@@ -425,6 +433,8 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
             (f.cell_w, f.cell_h) = if windows_grid { (10,20) }
                 else { t.cell_size(&size, format != "symbols")? };
         }
+        f.inset = side.layout(size.cols,size.rows,f.page,count);
+        f.cols = size.cols-f.inset;
         let fit_width = fit_override.unwrap_or(f.cols <= 80 || f.rows <= 24
             || u32::from(f.rows-1)*u32::from(f.cell_h) <= 700);
         if f.fit_width != fit_width {
@@ -441,7 +451,11 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 prefix.clear();
                 prefix.extend_from_slice(b"\x1b[?2026h");
                 let same_grid = shown.is_some_and(|p|
-                    (p.cols,p.rows,p.cell_w,p.cell_h) == (f.cols,f.rows,f.cell_w,f.cell_h));
+                    (p.cols,p.rows,p.cell_w,p.cell_h,p.inset) == (f.cols,f.rows,f.cell_w,f.cell_h,f.inset));
+                if !same_grid || format == "symbols" {
+                    side.clear_images(&mut prefix);
+                    side.dirty = true;
+                }
                 match previous_area {
                     Some(_) if same_grid && format == "kitty" => (),
                     Some(old) if same_grid && format != "symbols" =>
@@ -468,18 +482,25 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
             }
             shown = Some(f); needs_status = true;
         }
+        if side.dirty {
+            let mut panel = Vec::new();
+            side.draw(&doc,f,format,&mut panel)?;
+            if !changed { t.tty.write_all(b"\x1b[?2026h")?; }
+            t.tty.write_all(&panel)?;
+            needs_status = true;
+        } else if needs_status && !changed { t.tty.write_all(b"\x1b[?2026h")?; }
         if needs_status {
             let status = if let Some(q) = &query { format!("/{}", String::from_utf8_lossy(q)) }
                 else if !notice.is_empty() { notice.clone() }
+                else if side.focused { format!(" {}/{}  j/k select  Enter jump  Tab focus  Esc close",f.page,count) }
                 else {
                     let mode = if f.fit_width { "width" } else { "page" };
                     let grid = if windows_grid { "WT" } else { format };
                     let quality = if f.compact { " SSH" } else { "" };
-                    format!(" {}/{}  zoom {}  {}x  f:{}  {} {}x{}{quality}  j/k ? q",
+                    format!(" {}/{}  zoom {}  {}x  f:{}  {} {}x{}{quality}  t/o ? q",
                         f.page, count, f.zoom+1, ZOOM[f.zoom as usize], mode, grid, f.cell_w, f.cell_h)
                 };
-            if !changed { t.tty.write_all(b"\x1b[?2026h")?; }
-            t.status(f.rows, f.cols, &status)?;
+            t.status(f.rows, size.cols, &status)?;
             needs_status = false;
         }
         let Some(key) = t.byte()? else { continue; };
@@ -495,7 +516,25 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 if query.is_some() { continue; }
                 let Some(event) = mouse(&seq) else { continue };
                 let (button,col,row) = match event {
+                    Mouse::Press(col,row) if col <= f.inset => {
+                        drag = None;
+                        notice.clear();
+                        if row == 1 {
+                            if col >= f.inset-1 { side.toggle(Mode::Closed,&doc,f.page); }
+                            else { side.switch(&doc,f.page); }
+                        } else if let Some(page) = side.pick(row) {
+                            backwards = page < f.page;
+                            f.page = page; f.y = 0; f.x = 5000;
+                        }
+                        continue;
+                    }
+                    Mouse::Wheel(button,col,_) if col <= f.inset => {
+                        side.move_by(if button&1==0 { -1 } else { 1 });
+                        continue;
+                    }
                     Mouse::Press(col,row) => {
+                        if side.focused { side.focused=false; side.dirty=true; }
+                        let col = col-f.inset;
                         drag = (col <= f.cols && row < f.rows).then_some((col,row,f.x,f.y));
                         continue;
                     }
@@ -505,10 +544,10 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                             drag = None;
                             (col,row)
                         } else { t.latest_motion(col,row)? };
-                        f.drag_to(full,origin,col.min(f.cols),row.min(f.rows-1));
+                        f.drag_to(full,origin,col.saturating_sub(f.inset).clamp(1,f.cols),row.min(f.rows-1));
                         continue;
                     }
-                    Mouse::Wheel(button,col,row) => (button,col,row),
+                    Mouse::Wheel(button,col,row) => (button,col-f.inset,row),
                 };
                 drag = None;
                 if col == 0 || col > f.cols || row == 0 || row >= f.rows { continue; }
@@ -564,6 +603,49 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 _ => {}
             }
             needs_status = true; continue;
+        }
+        if matches!(key,b't' | b'o' | b'\t') {
+            notice.clear(); digits = None; g = false;
+            if size.cols < 30 || size.rows < 6 {
+                notice = "Need 30x6".into();
+            } else if key == b'\t' && f.inset>0 {
+                side.focused = !side.focused; side.dirty = true;
+            } else {
+                side.toggle(if key==b'o' { Mode::Outline } else { Mode::Pages },&doc,f.page);
+            }
+            needs_status = true;
+            continue;
+        }
+        if f.inset>0 && key==27 && t.queued.front()!=Some(&b'[') {
+            side.toggle(Mode::Closed,&doc,f.page);
+            notice.clear();
+            continue;
+        }
+        if side.focused {
+            notice.clear();
+            match key {
+                b'j' => { side.move_by(1); continue; }
+                b'k' => { side.move_by(-1); continue; }
+                b'\r' | b'\n' => {
+                    if let Some(page) = side.jump() {
+                        backwards = page < f.page;
+                        f.page=page; f.y=0; f.x=5000;
+                    } else { notice="No internal destination".into(); }
+                    continue;
+                }
+                27 => {
+                    if t.byte()? == Some(b'[') {
+                        match t.byte()? {
+                            Some(b'A') => side.move_by(-1),
+                            Some(b'B') => side.move_by(1),
+                            Some(b'C' | b'D') => side.switch(&doc,f.page),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                _ => { side.focused=false; side.dirty=true; }
+            }
         }
         if key.is_ascii_digit() {
             digits = Some(digits.unwrap_or(0).saturating_mul(10).saturating_add(usize::from(key-b'0')));
@@ -625,6 +707,9 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
         g = false; needs_status = true;
     }
     if format == "kitty" {
+        let mut remove = Vec::new();
+        side.clear_images(&mut remove);
+        t.tty.write_all(&remove)?;
         write!(t.tty,"\x1b_Ga=d,d=I,i={},q=2;\x1b\\",std::process::id())?;
     }
     Ok(())
@@ -645,7 +730,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             Some("--licenses") => { print!("{}", include_str!("../licenses/libdeflate.txt")); return Ok(()); }
-            Some("-V" | "--version") => { println!("leafpdf 0.1.2"); return Ok(()); }
+            Some("-V" | "--version") => { println!("leafpdf 0.1.3"); return Ok(()); }
             Some("-P" | "--port") => {
                 port = Some(args.next().and_then(|s| s.to_str()?.parse::<std::num::NonZeroU16>().ok())
                     .ok_or("Expected SSH port 1-65535 after -P")?);
@@ -676,7 +761,7 @@ mod tests {
     use super::*;
     #[test]
     fn mouse_anchor_stays_under_pointer() {
-        let mut f = Frame { page:1, cols:100, rows:36, zoom:0, x:5000, y:0,
+        let mut f = Frame { inset:0, page:1, cols:100, rows:36, zoom:0, x:5000, y:0,
             fit_width:true, compact:false, cell_w:10, cell_h:20 };
         f.zoom_at((1000,1400),26,11,true,1);
         assert_eq!(f.x,2550);
@@ -686,7 +771,7 @@ mod tests {
     }
     #[test]
     fn drag_tracks_pointer_and_clamps_at_page_edges() {
-        let mut f = Frame { page:1, cols:100, rows:36, zoom:2, x:5000, y:5000,
+        let mut f = Frame { inset:0, page:1, cols:100, rows:36, zoom:2, x:5000, y:5000,
             fit_width:true, compact:false, cell_w:10, cell_h:20 };
         let origin = (50,18,f.x,f.y);
         f.drag_to((2000,1700),origin,60,8);
@@ -698,7 +783,7 @@ mod tests {
     }
     #[test]
     fn erase_only_exposed_margins() {
-        let f = Frame { page:1, cols:10, rows:5, zoom:0, x:5000, y:0,
+        let f = Frame { inset:0, page:1, cols:10, rows:5, zoom:0, x:5000, y:0,
             fit_width:false, compact:false, cell_w:10, cell_h:20 };
         let big = Area { left:1, width:100, height:80 };
         let small = Area { left:3, width:55, height:39 };

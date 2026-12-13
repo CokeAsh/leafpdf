@@ -38,8 +38,8 @@ impl Plane {
     }
 }
 
-pub fn encode(pixels:&[u32], width:usize, height:usize, left:usize, compact:bool) -> Vec<u8> {
-    let mut out = format!("\x1b[1;{left}H\x1bP0;1;0q\"1;1;{width};{height}").into_bytes();
+pub fn encode(pixels:&[u32], width:usize, height:usize, left:usize, row:usize, compact:bool) -> Vec<u8> {
+    let mut out = format!("\x1b[{row};{left}H\x1bP0;1;0q\"1;1;{width};{height}").into_bytes();
     // P2=1 keeps the old image visible during decoding. Every band
     // explicitly paints its white base, so no old pixels survive.
     out.extend_from_slice(b"#231;2;100;100;100");
@@ -129,7 +129,7 @@ mod tests {
         pixels[8] = 0x0000ff;
         pixels[5*8] = 0xff0000;
         pixels[6*8+7] = 0;
-        let bytes = encode(&pixels,8,7,3,false);
+        let bytes = encode(&pixels,8,7,3,1,false);
         // Blue row 1 is bit 1, red rows 0 and 5 are bits 0 and 5.
         assert_eq!(bytes, concat!(
             "\x1b[1;3H\x1bP0;1;0q\"1;1;8;7#231;2;100;100;100",

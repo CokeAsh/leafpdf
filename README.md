@@ -2,6 +2,17 @@
 
 用 Rust 写的终端 PDF 阅读器，首先跑在 Linux（或 SSH 到 Linux）上。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
 
+## 测试版下载
+
+从 [GitHub Releases](https://github.com/CokeAsh/leafpdf/releases/latest) 下载 `leafpdf-linux-x86_64` 和同名的 `.sha256` 文件。私有仓库需要先登录有读取权限的 GitHub 账号。已登录 GitHub CLI 时，也可以在空目录中运行
+
+```sh
+gh release download -R CokeAsh/leafpdf -p leafpdf-linux-x86_64 -p leafpdf-linux-x86_64.sha256
+sha256sum -c leafpdf-linux-x86_64.sha256
+chmod +x leafpdf-linux-x86_64
+./leafpdf-linux-x86_64 report.pdf
+```
+
 ## Linux x86_64 便携版
 
 Arch Linux、WSL 等环境可直接复制 `target/release/leafpdf-linux-x86_64`，无需安装 Poppler、Cairo、字体包、Chafa 和搜索工具。请在 Linux 文件系统中运行。
@@ -84,6 +95,20 @@ ssh -T user@host 'cat -- /path/to/report.pdf' | ./target/release/leafpdf -
 
 Kitty 和 iTerm2 路径通过终端直接传输 PNG，无需共享文件。Kitty 使用同一个图片 ID 更新画面。iTerm2 在图片较大时使用 3.5 版引入的分段传输。
 
+## 缩略图与大纲
+
+按 `t` 打开左侧缩略图，按 `o` 查看 PDF 书签大纲。选中条目后按 Enter 跳转到目标页顶部，焦点自动回到正文。星号标记当前页。支持多级书签和命名目标，无书签时显示可跳转的页码列表。仅跳转到文件内的页面，不打开外部链接。
+
+| 操作 | 快捷键或鼠标 |
+| --- | --- |
+| 移动选择 | ↑ / ↓、j / k 或在侧栏内滚动 |
+| 跳转 | Enter 或点击缩略图、页码、书签 |
+| 切换视图 | 侧栏聚焦时按 ← / → 或点击侧栏标题 |
+| 切换正文和侧栏焦点 | Tab |
+| 关闭 | Esc、点击右上角 x 或再次按当前视图的快捷键 |
+
+侧栏默认关闭。窗口小于 30 列或 6 行时自动隐藏，放大后恢复。缩略图只绘制可见项，同一屏内移动选择时不重传图片。
+
 ## 操作
 
 | 键位 | 操作 |
@@ -125,6 +150,7 @@ cargo test
 python3 tests/smoke.py
 python3 tests/protocols.py
 python3 tests/remote.py
+python3 tests/sidebar.py
 python3 tests/benchmark.py --protocol kitty --drag target/release/leafpdf
 python3 tests/benchmark.py --mbps 10 --rtt 40 --pdf report.pdf target/release/leafpdf
 python3 tests/benchmark.py target/release/leafpdf

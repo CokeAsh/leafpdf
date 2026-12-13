@@ -123,3 +123,77 @@ impl Image {
         }
     }
 }
+
+// Only read local GoTo destinations. Never execute a document's actions.
+#[repr(C)]
+struct Action {
+    kind: i32,
+    title: *const std::ffi::c_char,
+    dest: *mut Destination,
+}
+#[repr(C)]
+struct Destination {
+    kind: i32,
+    page: i32,
+    coords: [f64;5],
+    name: *const std::ffi::c_char,
+    flags: u32,
+}
+extern "C" {
+    fn poppler_index_iter_new(doc:Handle) -> Handle;
+    fn poppler_index_iter_get_child(iter:Handle) -> Handle;
+    fn poppler_index_iter_get_action(iter:Handle) -> *mut Action;
+    fn poppler_index_iter_next(iter:Handle) -> i32;
+    fn poppler_index_iter_free(iter:Handle);
+    fn poppler_action_free(action:*mut Action);
+    fn poppler_document_find_dest(doc:Handle,name:*const std::ffi::c_char) -> *mut Destination;
+    fn poppler_dest_free(dest:*mut Destination);
+}
+
+pub struct Bookmark {
+    pub title: String,
+    pub depth: usize,
+    pub page: Option<usize>,
+}
+
+impl Document {
+    pub fn outline(&self) -> Vec<Bookmark> {
+        let mut entries = Vec::new();
+        unsafe { self.walk_index(poppler_index_iter_new(self.0.0),0,&mut entries); }
+        entries
+    }
+
+    // Poppler owns the strings until the action is freed. Each child iterator
+    // and resolved named destination is separately owned by the caller.
+    unsafe fn walk_index(&self, iter:Handle, depth:usize, entries:&mut Vec<Bookmark>) {
+        if iter.is_null() { return; }
+        while entries.len() < 50_000 {
+            let action = poppler_index_iter_get_action(iter);
+            if !action.is_null() {
+                let mut title = String::new();
+                if !(*action).title.is_null() {
+                    title = std::ffi::CStr::from_ptr((*action).title).to_string_lossy()
+                        .chars().filter(|c| !c.is_control()).take(512).collect();
+                }
+                let mut page = None;
+                if (*action).kind == 2 && !(*action).dest.is_null() {
+                    let mut dest = (*action).dest;
+                    let named = (*dest).kind == 9 && !(*dest).name.is_null();
+                    if named { dest = poppler_document_find_dest(self.0.0,(*dest).name); }
+                    if !dest.is_null() {
+                        let n = (*dest).page as usize;
+                        if (1..=self.count()).contains(&n) { page = Some(n); }
+                        if named { poppler_dest_free(dest); }
+                    }
+                }
+                poppler_action_free(action);
+                entries.push(Bookmark { title, depth, page });
+            }
+            if depth < 64 {
+                self.walk_index(poppler_index_iter_get_child(iter),depth+1,entries);
+            }
+            if poppler_index_iter_next(iter) == 0 { break; }
+        }
+        poppler_index_iter_free(iter);
+    }
+}

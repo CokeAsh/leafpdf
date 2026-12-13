@@ -40,16 +40,15 @@ fn base64(data:&[u8], out:&mut Vec<u8>) {
     }
 }
 
-pub fn inline(page:&Image, f:Frame, format:&str) -> Result<Vec<u8>> {
+pub fn inline(page:&Image, f:Frame, format:&str, row:usize, id:u32) -> Result<Vec<u8>> {
     let png = page.png(f.compact)?;
     let mut out = Vec::with_capacity(png.len()*4/3+256);
     let cols = page.width.div_ceil(f.cell_w as usize);
     let rows = page.height.div_ceil(f.cell_h as usize);
-    write!(out,"\x1b[1;{}H",page.left)?;
+    write!(out,"\x1b[{row};{}H",page.left)?;
     if format == "kitty" {
         // Replace our previous image by ID. Quiet mode prevents replies
         // from being interpreted as keystrokes. C=1 keeps the cursor still.
-        let id = std::process::id();
         let mut chunks = png.chunks(3072).peekable();
         let mut first = true;
         while let Some(chunk) = chunks.next() {
