@@ -30,7 +30,8 @@ jobs:
         run: |
           status=0
           for suite in smoke protocols sidebar remote; do
-            python3 -u tests/$suite.py || status=1
+            echo "Running $suite"
+            python3 -c 'import sys,subprocess; sys.exit(subprocess.call([sys.executable,"-u",sys.argv[1]],timeout=45))' tests/$suite.py || status=1
           done
           exit "$status"
       - run: |

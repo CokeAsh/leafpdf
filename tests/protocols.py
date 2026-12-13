@@ -63,25 +63,33 @@ def picture(data, protocol):
 
 
 def exercise(binary, path, env, args, protocol):
-    pid, fd = pty.fork()
+    ready,go = os.pipe()
+    pid,fd = pty.fork()
     if pid == 0:
-        os.read(0, 1)
+        os.close(go)
+        os.read(ready,1)
+        os.close(ready)
         os.execve(binary, [binary, *args, str(path)],
-                  {"PATH": os.environ["PATH"], "LEAFPDF_CELL": "12x20",
+                  {"HOME":os.environ.get("HOME",str(path.parent)), "PATH": os.environ["PATH"], "LEAFPDF_CELL": "12x20",
                    "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME", str(path.parent)), **env})
 
     def frame(keys):
-        os.write(fd, keys)
+        if keys: os.write(fd, keys)
         data = bytearray()
         while not data.endswith(b"\x1b[?2026l"):
             assert select.select([fd], [], [], 5)[0]
-            data.extend(os.read(fd, 65536))
+            part = os.read(fd,65536)
+            assert part, bytes(data[-500:])
+            data.extend(part)
         assert (b" SSH" in data) == (("--ssh" in args or "SSH_CONNECTION" in env) and "--full-quality" not in args)
         return picture(data, protocol)
 
     try:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 64, 220, 0, 0))
-        first = frame(b"\n")
+        os.close(ready)
+        os.write(go,b"1")
+        os.close(go)
+        first = frame(b"")
         assert first[:2] == (890, 1260), first[:2]
         second = frame(b"j")
         assert second[:2] == (1783, 1260), second[:2]

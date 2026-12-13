@@ -78,9 +78,12 @@ int leaf_draw(void *ptr, size_t i, uint32_t *pixels, size_t w, size_t h,
         CGContextSetRGBFillColor(ctx,1,1,1,1);
         CGContextFillRect(ctx,CGRectMake(0,0,w,h));
         CGContextTranslateCTM(ctx,-(CGFloat)x,(CGFloat)h-(CGFloat)fullH+(CGFloat)y);
-        CGRect target = CGRectMake(0,0,fullW,fullH);
-        CGContextConcatCTM(ctx, CGPDFPageGetDrawingTransform(ref,kCGPDFCropBox,target,0,false));
-        CGContextDrawPDFPage(ctx, ref);
+        CGRect crop = CGPDFPageGetBoxRect(ref,kCGPDFCropBox);
+        BOOL rotated = CGPDFPageGetRotationAngle(ref)%180 != 0;
+        CGContextScaleCTM(ctx,fullW/(rotated?crop.size.height:crop.size.width),
+                             fullH/(rotated?crop.size.width:crop.size.height));
+        [page drawWithBox:kPDFDisplayBoxCropBox toContext:ctx];
+        CGContextFlush(ctx);
         CGContextRelease(ctx);
         return 1;
     }

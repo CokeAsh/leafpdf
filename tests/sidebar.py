@@ -12,9 +12,12 @@ import termios
 from smoke import fixture
 
 def exercise(binary,path,protocol,bookmarks):
+    ready,go = os.pipe()
     pid,fd = pty.fork()
     if not pid:
-        os.read(0,1)
+        os.close(go)
+        os.read(ready,1)
+        os.close(ready)
         os.environ["LEAFPDF_CELL"] = "10x20"
         os.execv(binary,[binary,"--protocol",protocol,str(path)])
 
@@ -26,12 +29,17 @@ def exercise(binary,path,protocol,bookmarks):
         buf = bytearray()
         while not buf.endswith(b"\x1b[?2026l"):
             assert select.select([fd],[],[],5)[0], (key,buf[-200:])
-            buf.extend(os.read(fd,65536))
+            part = os.read(fd,65536)
+            assert part, bytes(buf[-500:])
+            buf.extend(part)
         assert marker in buf, (key,marker,buf[-450:])
         return buf
     try:
         resize(100,36)
-        frame(b"\n",b"1/3  zoom")
+        os.close(ready)
+        os.write(go,b"1")
+        os.close(go)
+        frame(None,b"1/3  zoom")
         pages=frame(b"t",b"Pages")
         assert b"Page 3" in pages
         token={"kitty":b"a=T,","sixel":b"\x1bP","iterm2":b"1337;File="}.get(protocol)

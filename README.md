@@ -1,19 +1,28 @@
 # LeafPDF
 
-用 Rust 写的终端 PDF 阅读器，首先跑在 Linux（或 SSH 到 Linux）上。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
+用 Rust 写的终端 PDF 阅读器，适用于 macOS、Linux 和 WSL，支持通过 SSH 打开远程文件。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
 
-## 测试版下载
+## macOS
 
-从 [GitHub Releases](https://github.com/CokeAsh/leafpdf/releases/latest) 下载 `leafpdf-linux-x86_64` 和同名的 `.sha256` 文件。私有仓库需要先登录有读取权限的 GitHub 账号。已登录 GitHub CLI 时，也可以在空目录中运行
+Apple Silicon 和 Intel Mac 使用同一个 [通用版可执行文件](https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-macos)。使用系统 PDFKit、Core Graphics 和 zlib，无需 Homebrew 或其他 PDF 工具。
 
 ```sh
-gh release download -R CokeAsh/leafpdf -p leafpdf-linux-x86_64 -p leafpdf-linux-x86_64.sha256
-sha256sum -c leafpdf-linux-x86_64.sha256
-chmod +x leafpdf-linux-x86_64
-./leafpdf-linux-x86_64 report.pdf
+curl -fL https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-macos -o leafpdf
+chmod +x leafpdf
+./leafpdf report.pdf
 ```
 
+在 iTerm2、WezTerm、Kitty、Ghostty 或 Rex 中查看图形页面。系统自带的 Terminal.app 默认显示灰度字符预览。支持 `t` 缩略图、`o` 大纲、`/` 搜索、鼠标拖动和 SSH 阅读。下载文件采用本地临时签名，没有 Apple 开发者签名或公证。可从 [Releases](https://github.com/CokeAsh/leafpdf/releases/latest) 获取 SHA-256 校验文件。
+
+从源码编译需要 Rust 和 Xcode Command Line Tools。在项目目录执行 `cargo build --release`，Cargo 会自动编译 Objective-C 接口。
+
 ## Linux x86_64 便携版
+
+```sh
+curl -fL https://github.com/CokeAsh/leafpdf/releases/latest/download/leafpdf-linux-x86_64 -o leafpdf
+chmod +x leafpdf
+./leafpdf report.pdf
+```
 
 Arch Linux、WSL 等环境可直接复制 `target/release/leafpdf-linux-x86_64`，无需安装 Poppler、Cairo、字体包、Chafa 和搜索工具。请在 Linux 文件系统中运行。
 
@@ -28,7 +37,7 @@ chmod +x ./leafpdf
 
 构建便携版时，在本项目的 Ubuntu x86_64 构建环境先生成 release 二进制，再执行 `python3 packaging/build.py`。打包脚本依赖系统库、字体、poppler-data、Chafa、pdftotext 和 dpkg 数据库。它仅在打包副本中将 Poppler 的数据路径重定向至包内 CMap 目录。包内 `licenses/` 记录运行库的版本和版权说明。
 
-## 构建与运行
+## Linux 源码构建与运行
 
 使用 Rust 2021，无第三方 Rust crate。构建时静态链接 libdeflate，在 Ubuntu 或 Debian 上编译前安装 `sudo apt install libdeflate-dev`。运行时需要 `libpoppler-glib.so.8`（需提供 `poppler_document_new_from_fd`）、`libcairo.so.2` 和 `libgobject-2.0.so.0`。系统的 libtiff 等库仍可能间接依赖 `libdeflate.so.0`。搜索需要 `poppler-utils`，字符画模式需要 `chafa`。
 
@@ -56,7 +65,7 @@ cargo build --release
 | 在哪里运行 | 命令 | 传输内容 |
 |---|---|---|
 | 登录服务器后 | `leafpdf report.pdf` | 按需传输渲染后的页面，自动启用省流量模式 |
-| 本地 Linux 或 WSL | `leafpdf work:report.pdf` | 启动时下载一次 PDF，后续交互全部在本地完成 |
+| 本地 macOS、Linux 或 WSL | `leafpdf work:report.pdf` | 启动时下载一次 PDF，后续交互全部在本地完成 |
 
 没有别名时使用 `leafpdf user@host:/path/report.pdf`。自定义 SSH 端口时可用 `leafpdf -P 223 user@host:~/Documents/report.pdf`。相对路径从远端登录目录开始，带空格时给整个参数加引号，如 `leafpdf "work:Documents/课程 说明.pdf"`。已有的同名本地文件优先。直接读取远端 PDF 使用本机的 OpenSSH 客户端和现有 SSH 配置，服务器只需要能执行 `cat`，无需安装 LeafPDF。使用前请确认允许将文件传到本机。
 
@@ -80,7 +89,7 @@ cargo build --release
 ssh -T user@host 'cat -- /path/to/report.pdf' | ./target/release/leafpdf -
 ```
 
-此方式先传完整文件，再在本地显示。翻页、搜索和拖动不再依赖 SSH。输入会写入已取消目录链接的本地临时文件，退出时释放。需要可用的 `/proc`、控制终端和足够的本地临时空间。文件很大或只读一两页时，直接在服务器上运行可能更快。
+此方式先传完整文件，再在本地显示。翻页、搜索和拖动不再依赖 SSH。输入会写入已取消目录链接的本地临时文件，退出时释放。需要可用的文件描述符目录（Linux 的 `/proc/self/fd` 或 macOS 的 `/dev/fd`）、控制终端和足够的本地临时空间。文件很大或只读一两页时，直接在服务器上运行可能更快。
 
 ## 终端图形协议
 
@@ -88,6 +97,7 @@ ssh -T user@host 'cat -- /path/to/report.pdf' | ./target/release/leafpdf -
 |---|---|---|
 | Rex、Kitty、Ghostty | Kitty Graphics | `--kitty` 或 `--rex` |
 | iTerm2、WezTerm | iTerm2 内联图片 | `--iterm2` |
+| Mac 自带 Terminal.app | 灰度字符预览 | `--symbols` |
 | Windows Terminal 和未识别环境 | Sixel | `--sixel` |
 | 纯文本终端 | 手动启用 | `--symbols` |
 
@@ -139,7 +149,7 @@ Kitty 和 iTerm2 路径通过终端直接传输 PNG，无需共享文件。Kitty
 
 Sixel 在相同终端尺寸下原位覆盖画面，缩小时只清理旧图露出的边缘。大图分带并行编码，快速重复的同向缩放指令会合并。
 
-Sixel 模式在进程内复用 Poppler 文档，由 Cairo 按终端像素尺寸渲染可见区域。Rust 直接把像素按每 6 行一组编码为 Sixel，采用 216 色立方体和 16 级灰度，无抖动。照片和渐变可能出现色带。整页模式会后台预渲染阅读方向上的相邻页，缩放和平移按需渲染。
+Linux 的 Sixel 模式在进程内复用 Poppler 文档，由 Cairo 按终端像素尺寸渲染可见区域。Rust 直接把像素按每 6 行一组编码为 Sixel，采用 216 色立方体和 16 级灰度，无抖动。照片和渐变可能出现色带。整页模式会后台预渲染阅读方向上的相邻页，缩放和平移按需渲染。
 
 终端未及时返回字符格尺寸时，先使用系统尺寸或默认的 10×20 像素显示，收到回复后自动校正。高延迟 SSH 下可预设 `LEAFPDF_CELL` 避免重复绘制。
 
