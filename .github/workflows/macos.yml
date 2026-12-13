@@ -28,10 +28,11 @@ jobs:
       - run: cargo test
       - name: Run terminal tests
         run: |
-          python3 tests/smoke.py
-          python3 tests/protocols.py
-          python3 tests/sidebar.py
-          python3 tests/remote.py
+          status=0
+          for suite in smoke protocols sidebar remote; do
+            python3 -u tests/$suite.py || status=1
+          done
+          exit "$status"
       - run: |
           cp target/release/leafpdf leafpdf-${{ matrix.arch }}
           otool -L leafpdf-${{ matrix.arch }}

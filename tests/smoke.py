@@ -22,7 +22,7 @@ def fixture(path, bookmarks=False):
     for n, label in enumerate(("ALPHA", "BRAVO", "CHARLIE")):
         media = "595 842" if n != 1 else "842 595"
         objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media}] /Resources << /Font << /F1 3 0 R >> >> /Contents {5+2*n} 0 R >>".encode())
-        stream = f"1 1 1 rg 0 0 900 900 re f 0 0.3 0.9 rg 40 380 160 60 re f 150 660 260 35 re f 0 0 0 rg BT /F1 34 Tf 40 500 Td ({label}) Tj ET".encode()
+        stream = f"1 1 1 rg 0 0 900 900 re f 0 0.3 0.9 rg 40 380 160 60 re f 150 660 260 35 re f 0 0 0 rg BT /F1 34 Tf 40 500 Td ({label}) Tj ET\n".encode()
         objs.append(f"<< /Length {len(stream)} >>\nstream\n".encode()+stream+b"\nendstream")
     if bookmarks:
         objs[0] = b"<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /Dests << /chapter [6 0 R /Fit] >> >>"
@@ -108,7 +108,7 @@ def exercise(binary, path, symbols=False, remote_pixels=False, piped=False, args
             assert (w,h) == (1456,999), (w,h)
             moved = key(b"\x1b[B", b"1/3  zoom 5")
             assert raster(moved) == (w,h)
-            assert moved.rsplit(b"\x1bP",1)[1] != zoomed.rsplit(b"\x1bP",1)[1]
+            assert moved.rsplit(b"\x1bP",1)[1] != zoomed.rsplit(b"\x1bP",1)[1], (len(first),len(zoomed),len(moved),moved[:160])
             key(b"=", b"1/3  zoom 1")
         key(b"j", b"2/3  zoom 1")
         key(b"+", b"2/3  zoom 2")
