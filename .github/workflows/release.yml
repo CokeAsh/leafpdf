@@ -1,0 +1,75 @@
+name: Build and release
+on:
+  push:
+    branches: [master, ci]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  macos:
+    uses: ./.github/workflows/macos.yml
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./packaging/windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/leafpdf-windows-x86_64.zip*
+          if-no-files-found: error
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libpoppler-glib-dev libcairo2-dev libdeflate-dev poppler-utils poppler-data chafa fonts-droid-fallback fonts-liberation
+          cargo test
+          cargo build --release
+          python3 packaging/build.py
+          for suite in smoke protocols sidebar remote; do
+            python3 tests/$suite.py target/release/leafpdf-linux-x86_64
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/release/leafpdf-linux-x86_64*
+          if-no-files-found: error
+  release:
+    needs: [linux, macos, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{linux,macos,windows}'
+          merge-multiple: true
+          path: dist
+      - name: Verify and publish all platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for name in leafpdf-linux-x86_64 leafpdf-linux-x86_64.tar.gz leafpdf-macos leafpdf-windows-x86_64.zip; do
+            sha256sum -c "$name.sha256"
+          done
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("../Cargo.toml","rb"))["package"]["version"])')
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            tag="$tag-build.$GITHUB_RUN_NUMBER"
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "LeafPDF $tag" --generate-notes --latest leafpdf-*

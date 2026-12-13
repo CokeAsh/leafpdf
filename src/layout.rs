@@ -4,7 +4,7 @@ pub struct Layout {
     pub width:usize, pub height:usize, pub left:usize,
     pub full_w:usize, pub full_h:usize, pub x:usize, pub y:usize,
     pub pan_step:usize, pub scroll_step:usize,
-    #[cfg(not(target_os="macos"))]
+    #[cfg(target_os="linux")]
     pub scale:f64,
 }
 
@@ -38,6 +38,6 @@ impl Frame {
         let (y,scroll_step) = axis(full_h,height,f.y);
         let left = (w-width)/(2*usize::from(f.cell_w))+1;
         Ok(Layout {width,height,left,full_w,full_h,x,y,pan_step,scroll_step,
-            #[cfg(not(target_os="macos"))] scale })
+            #[cfg(target_os="linux")] scale })
     }
 }

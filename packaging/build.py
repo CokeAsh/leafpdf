@@ -34,7 +34,9 @@ def notices(app, paths):
     shutil.copytree("/usr/share/common-licenses", notices/"common-licenses")
     owners = run("dpkg-query", "-S", *sorted({str(p.resolve()) for p in paths}))
     packages = {line.split(":")[0] for line in owners.splitlines()}
-    packages.update(["libdeflate-dev","poppler-data","fonts-droid-fallback","fonts-liberation","fonts-liberation-sans-narrow"])
+    packages.update(["libdeflate-dev","poppler-data","fonts-droid-fallback","fonts-liberation"])
+    if Path("/usr/share/doc/fonts-liberation-sans-narrow/copyright").exists():
+        packages.add("fonts-liberation-sans-narrow")
     records = run("dpkg-query","-W","-f=${Package} ${Version} ${source:Package} ${source:Version}\\n",*sorted(packages))
     (notices/"packages.txt").write_text(records)
     for package in packages:

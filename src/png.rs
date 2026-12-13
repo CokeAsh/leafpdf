@@ -5,7 +5,8 @@ use super::{pdf::Image, Result};
 use std::ffi::c_void;
 
 #[cfg(not(target_os="macos"))]
-#[link(name="deflate", kind="static")]
+#[cfg_attr(windows,link(name="libdeflate",kind="raw-dylib"))]
+#[cfg_attr(unix,link(name="deflate",kind="static"))]
 extern "C" {
     fn libdeflate_alloc_compressor(level:i32) -> *mut c_void;
     fn libdeflate_free_compressor(c:*mut c_void);
