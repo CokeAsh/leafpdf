@@ -1,5 +1,5 @@
 [package]
 name = "leafpdf"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Keyboard-first terminal PDF reader for Windows, Linux, macOS and SSH"

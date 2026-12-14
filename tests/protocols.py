@@ -73,15 +73,19 @@ def exercise(binary, path, env, args, protocol):
                   {"HOME":os.environ.get("HOME",str(path.parent)), "PATH": os.environ["PATH"], "LEAFPDF_CELL": "12x20",
                    "XDG_CACHE_HOME": os.environ.get("XDG_CACHE_HOME", str(path.parent)), **env})
 
-    def frame(keys):
+    def frame(keys, expected=None, frames=1):
         if keys: os.write(fd, keys)
         data = bytearray()
-        while not data.endswith(b"\x1b[?2026l"):
+        while not data.endswith(b"\x1b[?2026l") or data.count(b"\x1b[?2026l") < frames:
             assert select.select([fd], [], [], 5)[0]
             part = os.read(fd,65536)
             assert part, bytes(data[-500:])
             data.extend(part)
         assert (b" SSH" in data) == (("--ssh" in args or "SSH_CONNECTION" in env) and "--full-quality" not in args)
+        if expected:
+            assert data.count(b"a=T,") == frames, data[-150:]
+            data = data.split(b"\x1b[?2026l")[-2]
+            assert expected in data, data[-150:]
         return picture(data, protocol)
 
     try:
@@ -94,6 +98,23 @@ def exercise(binary, path, env, args, protocol):
         second = frame(b"j")
         assert second[:2] == (1783, 1260), second[:2]
         assert frame(b"k") == first
+        if "REX_BLOCK" in env and protocol == "kitty":
+            down, up = b"\x1b[<65;50;20M", b"\x1b[<64;50;20M"
+            third = frame(b"jj", b" 3/3 ")
+            assert frame(up*2, b" 1/3 ") == first
+            assert frame(down*2, b" 3/3 ") == third
+            assert frame(b"kk", b" 1/3 ") == first
+            # Compare a burst with individually rendered steps while zoomed.
+            frame(b"+", b"zoom 2")
+            for _ in range(4):
+                scrolled = frame(down, b" 1/3 ")
+            frame(up*4, b" 1/3 ")
+            assert frame(down*4, b" 1/3 ") == scrolled
+            # Three steps to the bottom, one page turn, one step on page two.
+            crossed = frame(down*5, b" 2/3 ", frames=2)
+            frame(b"k", b" 1/3 ")
+            frame(b"j", b" 2/3 ")
+            assert frame(down, b" 2/3 ") == crossed
         os.write(fd, b"q")
         # Darwin drains the slave on close. Read the reset before waiting.
         tail = bytearray()

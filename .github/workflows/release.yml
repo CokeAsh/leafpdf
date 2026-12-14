@@ -27,7 +27,7 @@ jobs:
           LEAFPDF_FIXTURE: target/示例.pdf
         run: |
           python -m pip install pywinpty==3.1.2
-          python -u tests/windows.py
+          python packaging/verify.py target/leafpdf-windows-x86_64/leafpdf.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -46,9 +46,8 @@ jobs:
           cargo test
           cargo build --release
           python3 packaging/build.py
-          for suite in smoke protocols sidebar remote; do
-            python3 tests/$suite.py target/release/leafpdf-linux-x86_64
-          done
+      - name: Verify Linux portable and run terminal tests
+        run: python3 packaging/verify.py target/release/leafpdf-linux-x86_64
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -57,7 +56,9 @@ jobs:
   release:
     needs: [linux, macos, windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    concurrency: leafpdf-publish
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -70,12 +71,16 @@ jobs:
           merge-multiple: true
           path: dist
       - name: Verify and publish all platforms
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          assets=()
           for name in leafpdf-linux-x86_64 leafpdf-linux-x86_64.tar.gz leafpdf-macos leafpdf-windows-x86_64.zip; do
-            sha256sum -c "$name.sha256"
+            test -s "$name"
+            sha256sum "$name" | diff -u - <(tr -d '\r' < "$name.sha256")
+            assets+=("$name" "$name.sha256")
           done
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("../Cargo.toml","rb"))["package"]["version"])')
           tag="v$version"
@@ -90,4 +95,8 @@ jobs:
             echo "$tag already published for this commit"
             exit 0
           fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "LeafPDF $tag" --generate-notes --latest leafpdf-*
+          # A slower build for an older commit must not replace the newest release.
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          latest=false
+          if [[ "$head_sha" == "$GITHUB_SHA" ]]; then latest=true; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "LeafPDF $tag" --generate-notes --latest="$latest" "${assets[@]}"

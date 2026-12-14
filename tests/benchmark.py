@@ -14,7 +14,7 @@ import termios
 import time
 from smoke import fixture
 
-def bench(binary, path, pause, drag, protocol, mbps=0, rtt=0):
+def bench(binary, path, pause, drag, protocol, mbps=0, rtt=0, wheel=False):
     pid, fd = pty.fork()
     if pid == 0:
         if mbps or rtt:
@@ -62,10 +62,15 @@ def bench(binary, path, pause, drag, protocol, mbps=0, rtt=0):
             for y in range(44, 29, -1):
                 moves.append(frame(f"\x1b[<32;110;{y}M".encode(), prefix))
             os.write(fd, b"\x1b[<0;110;30m")
+        burst = None
+        if wheel:
+            # The synthetic landscape page overflows vertically at zoom 2.
+            # Seven steps reach its bottom and the eighth turns to page 3.
+            burst = frame(b"\x1b[<65;50;20M"*8, b" 3/3 ")
         os.write(fd, b"q")
         os.waitpid(pid,0)
         pid = None
-        return (first,next_frame,zoom,moves)
+        return (first,next_frame,zoom,moves,burst)
     finally:
         os.close(fd)
         if pid is not None:
@@ -79,11 +84,14 @@ if __name__ == "__main__":
     parser.add_argument("--pdf", type=Path, help="PDF with at least two pages")
     parser.add_argument("--runs", type=int, default=20)
     parser.add_argument("--pause", type=float, default=0, help="seconds before next page")
+    parser.add_argument("--wheel", action="store_true", help="measure an eight-tick wheel burst on the synthetic PDF")
     parser.add_argument("--drag", action="store_true", help="measure 15 consecutive pointer moves")
     parser.add_argument("--protocol", choices=["sixel","kitty","iterm2"], default="sixel")
     parser.add_argument("--mbps", type=float, default=0, help="simulate SSH link in Mbit/s")
     parser.add_argument("--rtt", type=float, default=0, help="simulate round trip in ms")
     args = parser.parse_args()
+    if args.wheel and (args.pdf or args.drag):
+        parser.error("--wheel uses the default fixture without --drag")
     if args.mbps < 0 or args.rtt < 0:
         parser.error("link speed and latency must be nonnegative")
     with tempfile.TemporaryDirectory() as directory:
@@ -92,9 +100,12 @@ if __name__ == "__main__":
             fixture(pdf)
         for arg in args.binaries:
             binary = str(Path(arg).resolve())
-            runs = [bench(binary, pdf, args.pause, args.drag, args.protocol, args.mbps, args.rtt) for _ in range(args.runs)]
+            runs = [bench(binary, pdf, args.pause, args.drag, args.protocol, args.mbps, args.rtt, args.wheel) for _ in range(args.runs)]
             print(binary, len(runs), "runs")
-            for i, name in enumerate(("first", "next", "zoom")):
+            cases = [(0,"first"), (1,"next"), (2,"zoom")]
+            if args.wheel:
+                cases.append((4,"wheel"))
+            for i, name in cases:
                 times = sorted(run[i][0] for run in runs)
                 p95 = times[math.ceil(len(times)*0.95)-1]
                 size = median(run[i][1] for run in runs)

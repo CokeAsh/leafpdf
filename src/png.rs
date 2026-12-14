@@ -29,6 +29,10 @@ fn chunk(png:&mut Vec<u8>, name:&[u8;4], data:&[u8]) {
     let start = png.len();
     png.extend_from_slice(name);
     png.extend_from_slice(data);
+    finish_chunk(png,start);
+}
+
+fn finish_chunk(png:&mut Vec<u8>, start:usize) {
     let block = &png[start..];
     #[cfg(target_os="macos")]
     let crc = unsafe { crc32(0,block.as_ptr(),block.len() as u32) as u32 };
@@ -43,42 +47,28 @@ impl Image {
         // per pixel and the same color mapping as compact Sixel output.
         let stride = self.width * if compact { 1 } else { 3 } + 1;
         let mut raw = vec![0u8;stride*self.height];
+        // Blank margins and solid fills often repeat across hundreds of rows.
+        // Reuse their converted bytes without changing the PNG filter or colors.
+        let mut previous = None;
         for (row, pixels) in raw.chunks_exact_mut(stride).zip(self.pixels().chunks_exact(self.width)) {
+            if let Some((source, encoded)) = previous {
+                if pixels == source {
+                    row.copy_from_slice(encoded);
+                    continue;
+                }
+            }
             if compact {
                 for (dst, &p) in row[1..].iter_mut().zip(pixels) {
                     *dst = super::sixel::index(p,true) as u8;
                 }
-                continue;
+            } else {
+                for (rgb, &p) in row[1..].chunks_exact_mut(3).zip(pixels) {
+                    rgb.copy_from_slice(&p.to_be_bytes()[1..]);
+                }
             }
-            for (rgb, &p) in row[1..].chunks_exact_mut(3).zip(pixels) {
-                rgb.copy_from_slice(&p.to_be_bytes()[1..]);
-            }
+            previous = Some((pixels, &row[..]));
         }
-        // Each render thread owns its compressor. Input and output buffers
-        // are disjoint and live through the call. Only encoded bytes are read.
-        #[cfg(target_os="macos")]
-        let compressed = unsafe {
-            let mut len = compressBound(raw.len());
-            let mut buf = Vec::with_capacity(len);
-            if compress2(buf.as_mut_ptr(),&mut len,raw.as_ptr(),raw.len(),if compact { 5 } else { 1 }) != 0 {
-                return Err("PNG compression failed".into());
-            }
-            buf.set_len(len);
-            buf
-        };
-        #[cfg(not(target_os="macos"))]
-        let compressed = unsafe {
-            let c = libdeflate_alloc_compressor(if compact { 5 } else { 1 });
-            if c.is_null() { return Err("Cannot allocate PNG compressor".into()); }
-            let capacity = libdeflate_zlib_compress_bound(c,raw.len());
-            let mut buf = Vec::with_capacity(capacity);
-            let len = libdeflate_zlib_compress(c,raw.as_ptr(),raw.len(),buf.as_mut_ptr(),capacity);
-            libdeflate_free_compressor(c);
-            if len == 0 || len > capacity { return Err("PNG compression failed".into()); }
-            buf.set_len(len);
-            buf
-        };
-        let mut png = Vec::with_capacity(compressed.len()+57);
+        let mut png = Vec::with_capacity(if compact { 768 } else { 64 });
         png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
         let mut header = [0;13];
         header[..4].copy_from_slice(&(self.width as u32).to_be_bytes());
@@ -94,7 +84,39 @@ impl Image {
             for gray in 0..16u8 { palette.extend_from_slice(&[gray*17;3]); }
             chunk(&mut png,b"PLTE",&palette);
         }
-        chunk(&mut png,b"IDAT",&compressed);
+        // Write IDAT in place. Keep room for its CRC and the 12-byte IEND.
+        let offset = png.len();
+        png.extend_from_slice(b"\0\0\0\0IDAT");
+        let level = if compact { 5 } else { 1 };
+        #[cfg(target_os="macos")]
+        let capacity = unsafe { compressBound(raw.len()) };
+        #[cfg(not(target_os="macos"))]
+        let (compressor,capacity) = unsafe {
+            let c = libdeflate_alloc_compressor(level);
+            if c.is_null() { return Err("Cannot allocate PNG compressor".into()); }
+            (c,libdeflate_zlib_compress_bound(c,raw.len()))
+        };
+        png.reserve(capacity+16);
+        let output = png.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+        // Both backends initialize at most capacity bytes in the spare slice.
+        #[cfg(target_os="macos")]
+        let len = unsafe {
+            let mut len = capacity;
+            if compress2(output,&mut len,raw.as_ptr(),raw.len(),level) != 0 {
+                return Err("PNG compression failed".into());
+            }
+            len
+        };
+        #[cfg(not(target_os="macos"))]
+        let len = unsafe {
+            let len = libdeflate_zlib_compress(compressor,raw.as_ptr(),raw.len(),output,capacity);
+            libdeflate_free_compressor(compressor);
+            len
+        };
+        if len == 0 || len > capacity { return Err("PNG compression failed".into()); }
+        unsafe { png.set_len(png.len()+len); }
+        png[offset..offset+4].copy_from_slice(&(len as u32).to_be_bytes());
+        finish_chunk(&mut png,offset+4);
         chunk(&mut png,b"IEND",&[]);
         Ok(png)
     }

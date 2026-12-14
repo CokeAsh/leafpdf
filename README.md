@@ -1,5 +1,7 @@
 # LeafPDF
 
+[项目规格与验收标准](SPEC.md) · [发布版本](https://github.com/CokeAsh/leafpdf/releases)
+
 用 Rust 写的终端 PDF 阅读器，适用于 Windows、macOS、Linux 和 WSL，支持通过 SSH 打开远程文件。支持 Sixel、Kitty 或 iTerm2 图片协议的本地终端可以显示原版式，包括扫描页和图表。纯文本终端可用 `--symbols` 预览，画质会下降。
 
 ## macOS
@@ -50,7 +52,7 @@ chmod +x ./leafpdf
 
 ## Linux 源码构建与运行
 
-使用 Rust 2021，无第三方 Rust crate。构建时静态链接 libdeflate，在 Ubuntu 或 Debian 上编译前安装 `sudo apt install libdeflate-dev`。运行时需要 `libpoppler-glib.so.8`（需提供 `poppler_document_new_from_fd`）、`libcairo.so.2` 和 `libgobject-2.0.so.0`。系统的 libtiff 等库仍可能间接依赖 `libdeflate.so.0`。搜索需要 `poppler-utils`，字符画模式需要 `chafa`。
+使用 Rust 2021，无第三方 Rust crate。构建时静态链接 libdeflate，在 Ubuntu 或 Debian 上编译前安装 `sudo apt install libdeflate-dev`。运行时需要 `libpoppler-glib.so.8`（需提供 `poppler_document_new_from_fd`）、`libcairo.so.2` 和 `libgobject-2.0.so.0`。系统的 libtiff 等库仍可能间接依赖 `libdeflate.so.0`。搜索需要 `poppler-utils`，字符画模式优先使用 `chafa`，缺失时自动使用内置灰度预览。
 
 通过 scp 复制程序后，在运行它的 Ubuntu 或 Debian 机器上安装依赖并检查是否还有缺失项。
 
@@ -134,7 +136,9 @@ Kitty 和 iTerm2 路径通过终端直接传输 PNG，无需共享文件。Kitty
 
 | 键位 | 操作 |
 | --- | --- |
-| j / k | 下一页 / 上一页 |
+| j、空格、PageDown / k、PageUp | 下一页 / 上一页 |
+| Home / End | 首页 / 末页 |
+| `[` / `]` | 后退 / 前进，恢复历史页的缩放、适配方式和阅读位置 |
 | b | 切换省流量和常规画质 |
 | f | 切换适宽和整页显示 |
 | gg / G / 2G | 首页 / 末页 / 第 2 页 |
@@ -148,7 +152,7 @@ Kitty 和 iTerm2 路径通过终端直接传输 PNG，无需共享文件。Kitty
 | /、n / N | 按页搜索正文、跳转到下一/上一匹配页 |
 | ? / q | 键位提醒 / 退出 |
 
-搜索依据 PDF 文本层，不做 OCR，也不会在图片上高亮。最近 6 个视图缓存在进程内；首次翻到未缓存页仍需渲染。
+搜索依据 PDF 文本层，不做 OCR，也不会在图片上高亮。最多保留 128 次页面访问记录。最近视图缓存最多 6 帧，编码缓冲区合计不超过 64 MiB；首次翻到未缓存页仍需渲染。
 
 窗口不超过 80 列、行数不超过 24 行或阅读区高度不超过 700 像素时，默认按宽度显示，保留底部一行状态栏。用 ↑ / ↓ 滚动查看超出屏幕的内容。较大的窗口默认显示整页。两种模式都保留页面比例，因此窄而高的窗口可能在下方留白。按 `f` 手动选择后，调整窗口会保留所选模式，按 `=` 恢复自动适配。
 
@@ -157,6 +161,8 @@ Kitty 和 iTerm2 路径通过终端直接传输 PNG，无需共享文件。Kitty
 图形模式优先使用终端回复的字符格尺寸，再使用系统报告的像素尺寸。若 Windows Terminal 中图片只占左上角，按 `w` 固定为 10×20，再按 `f` 可切换适宽和整页。若终端不回报，可以用 `LEAFPDF_CELL=10x20 leafpdf report.pdf` 手动指定字符格宽高（像素）。
 
 ## 性能
+
+Rex 等终端中，已排队的同向同位置滚轮事件和相同翻页键会合并显示，常规画质和省流量模式都生效。缩放或适宽阅读时，跨页后会按新页尺寸继续处理剩余滚动。PNG 编码复用相同扫描行，并直接写入压缩数据。
 
 Sixel 在相同终端尺寸下原位覆盖画面，缩小时只清理旧图露出的边缘。大图分带并行编码，快速重复的同向缩放指令会合并。
 
@@ -172,6 +178,8 @@ python3 tests/smoke.py
 python3 tests/protocols.py
 python3 tests/remote.py
 python3 tests/sidebar.py
+python3 tests/navigation.py
+python3 tests/benchmark.py --protocol kitty --wheel target/release/leafpdf
 python3 tests/benchmark.py --protocol kitty --drag target/release/leafpdf
 python3 tests/benchmark.py --mbps 10 --rtt 40 --pdf report.pdf target/release/leafpdf
 python3 tests/benchmark.py target/release/leafpdf
@@ -179,6 +187,8 @@ python3 tests/benchmark.py --pdf report.pdf --runs 20 target/release/leafpdf
 ```
 
 基准使用 220×64 字符的本地伪终端，每格 12×20 像素，分别统计启动到首屏、立即翻到第二页、放大一级的耗时中位数、P95 和图像传输字节数。计时截止到完整画面输出，不含 SSH 网络和客户端绘制。默认使用合成文档，可指定至少两页的 PDF，或传入多个可执行文件进行对比。加 `--pause 0.5` 可测阅读停顿半秒后翻页的表现。
+
+`--wheel` 使用合成 PDF，在放大后的第二页连续滚动 8 格，统计至第三页输出完成的耗时和字节数。请单独运行，不能与 `--drag` 或 `--pdf` 合用。
 
 使用 `--protocol sixel|kitty|iterm2` 指定基准测试的输出协议。`--drag` 在每轮缩放后测量 15 次拖动，并统计整屏清除次数。
 

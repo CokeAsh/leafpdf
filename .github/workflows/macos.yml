@@ -15,23 +15,19 @@ jobs:
         with:
           persist-credentials: false
       - run: test "$(uname -m)" = "arm64"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - run: cargo build --release
       - run: |
           PYTHONPATH=tests python3 -c 'from pathlib import Path; from fixture import fixture; fixture(Path("test.pdf"),True)'
           LEAFPDF_FIXTURE=test.pdf cargo test -- --nocapture
-      - name: Run terminal tests
+      - name: Verify macOS binary and run terminal tests
         run: |
-          status=0
-          for suite in smoke protocols sidebar remote; do
-            echo "Running $suite"
-            python3 -c 'import sys,subprocess; sys.exit(subprocess.call([sys.executable,"-u",sys.argv[1]],timeout=45))' tests/$suite.py || status=1
-          done
-          exit "$status"
-      - run: |
           cp target/release/leafpdf leafpdf-macos
           codesign --verify --strict leafpdf-macos
           test "$(lipo leafpdf-macos -archs)" = arm64
-          ./leafpdf-macos --version
+          python3 packaging/verify.py leafpdf-macos
           shasum -a 256 leafpdf-macos > leafpdf-macos.sha256
       - uses: actions/upload-artifact@v4
         with:

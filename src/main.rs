@@ -1,3 +1,7 @@
+mod search;
+use search::SearchText;
+mod cache;
+use cache::FrameCache;
 mod sidebar;
 use sidebar::{Mode,Sidebar};
 mod source;
@@ -20,13 +24,12 @@ use std::process::{Command, Stdio};
 use std::{
     collections::VecDeque, env, fs::{File, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const HELP: &str = "t 缩略图  o 大纲  Tab 焦点  Enter 跳转  Esc 关闭  b 省流量  左键拖动  Ctrl+滚轮 缩放  z 滚轮模式  f 适宽/整页  w Windows Terminal  j/k 翻页  gg/G 首/末页  数字+G 跳页  +/- 缩放  方向键/HJKL 平移  / 搜索  ? 帮助  q 退出";
+const HELP: &str = "t 缩略图  o 大纲  Tab 焦点  Enter 跳转  Esc 关闭  b 省流量  左键拖动  Ctrl+滚轮 缩放  z 滚轮模式  f 适宽/整页  w Windows Terminal  j/k 或 PgDn/PgUp 翻页  [/] 后退/前进  gg/G 或 Home/End 首/末页  数字+G 跳页  +/- 缩放  方向键/HJKL 平移  / 搜索  ? 帮助  q 退出";
 const ZOOM: [f64; 13] = [1.,1.4,2.,2.8,4.,5.6,8.,11.2,16.,22.4,32.,44.8,64.];
-const CACHE: usize = 6;
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[repr(C)]
@@ -206,6 +209,40 @@ fn extract_text(file: &Path) -> Result<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Frame { inset:u16, page: usize, cols: u16, rows: u16, zoom: u8, x: usize, y: usize, fit_width: bool, compact: bool, cell_w: u16, cell_h: u16 }
 
+// History holds lightweight snapshots. Only restore reading position and fit,
+// leaving the current terminal dimensions, sidebar and encoding intact.
+#[derive(Default)]
+struct History {
+    entries: VecDeque<(Frame,Option<bool>)>,
+    cursor: usize,
+}
+
+impl History {
+    fn record(&mut self, frame:Frame, fit:Option<bool>) {
+        if let Some(entry) = self.entries.get_mut(self.cursor) {
+            if entry.0.page == frame.page {
+                // Zooming and scrolling update the current visit in place.
+                *entry = (frame,fit);
+                return;
+            }
+        }
+        self.entries.truncate(self.cursor+1);
+        if self.entries.len() == 128 { self.entries.pop_front(); }
+        self.entries.push_back((frame,fit));
+        self.cursor = self.entries.len()-1;
+    }
+
+    fn step(&mut self, forward:bool, f:&mut Frame, fit:&mut Option<bool>) {
+        let next = if forward { self.cursor+1 } else { self.cursor.saturating_sub(1) };
+        if let Some(&(saved, policy)) = self.entries.get(next) {
+            self.cursor = next;
+            *fit = policy;
+            *f = Frame { page:saved.page, zoom:saved.zoom, x:saved.x, y:saved.y,
+                fit_width:saved.fit_width, ..*f };
+        }
+    }
+}
+
 // SGR mouse coordinates are one-based character cells.
 #[derive(Debug, PartialEq)]
 enum Mouse {
@@ -367,8 +404,16 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
     let mut encoder = Command::new("chafa");
     encoder.args(["-f",format,"--probe=off","--polite=on","--view-size",&viewport,
         "-s",&viewport,"--align","mid,top","--scale","max"]);
-    let mut child = encoder.arg("-")
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let child = encoder.arg("-")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let bytes = graphics::symbols(&page,f);
+            return Ok(Rendered { area, bytes, scroll_step, pan_step, full });
+        }
+        Err(e) => return Err(e.into()),
+    };
     let mut input = child.stdin.take().ok_or("No renderer input")?;
     // Drain stdout while supplying the PNG so neither pipe can deadlock.
     let feed = std::thread::spawn(move || input.write_all(&image));
@@ -391,78 +436,6 @@ fn render(doc: &Document, f: Frame, format: &str) -> Result<Rendered> {
     Ok(Rendered { area, bytes, scroll_step, pan_step, full })
 }
 
-// Only one speculative render runs. A new request replaces stale queued work;
-// foreground rendering doesn't wait on a prefetch for a different page.
-#[derive(Default)]
-struct PrefetchState {
-    queued: Option<Frame>,
-    active: Option<Frame>,
-    ready: Option<(Frame, Rendered)>,
-    done: bool,
-}
-struct Prefetch(Arc<(Mutex<PrefetchState>, Condvar)>, Option<std::thread::JoinHandle<()>>);
-impl Prefetch {
-    fn start(file: PathBuf, format: String) -> Self {
-        let shared = Arc::new((Mutex::new(PrefetchState::default()), Condvar::new()));
-        let worker = Arc::clone(&shared);
-        let handle = std::thread::spawn(move || {
-            let (lock, cv) = &*worker;
-            let mut doc = None;
-            loop {
-                let mut state = cv.wait_while(lock.lock().unwrap(), |s| !s.done && s.queued.is_none()).unwrap();
-                if state.done { break; }
-                let frame = state.queued.take().unwrap();
-                state.active = Some(frame);
-                drop(state);
-                if doc.is_none() { doc = Document::open(&file).ok(); }
-                let rendered = doc.as_ref().and_then(|d| render(d, frame, &format).ok());
-                let mut state = lock.lock().unwrap();
-                state.active = None;
-                if let Some(bytes) = rendered { state.ready = Some((frame, bytes)); }
-                cv.notify_all();
-            }
-        });
-        Self(shared, Some(handle))
-    }
-    fn get(&self, frame: Frame) -> Option<Rendered> {
-        let (lock, cv) = &*self.0;
-        let mut s = lock.lock().unwrap();
-        // Removing the queued request avoids starting it while foreground renders it.
-        if s.queued == Some(frame) { s.queued = None; }
-        if s.active == Some(frame) {
-            s = cv.wait_while(s, |s| s.active == Some(frame)).unwrap();
-        }
-        if s.ready.as_ref().is_some_and(|(f,_)| *f == frame) {
-            s.ready.take().map(|(_,bytes)| bytes)
-        } else { None }
-    }
-    fn schedule(&self, frame: Frame) {
-        let (lock, cv) = &*self.0;
-        let mut s = lock.lock().unwrap();
-        if s.active != Some(frame) && !s.ready.as_ref().is_some_and(|(f,_)| *f == frame) {
-            s.queued = Some(frame);
-            cv.notify_one();
-        }
-    }
-}
-impl Drop for Prefetch {
-    fn drop(&mut self) {
-        let (lock,cv) = &*self.0;
-        lock.lock().unwrap().done = true;
-        cv.notify_one();
-        // Finish native rendering before process-wide library teardown.
-        if let Some(handle) = self.1.take() { let _ = handle.join(); }
-    }
-}
-
-fn hits(text: &str, query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
-    if query.is_empty() { return vec![]; }
-    text.split('\x0c').enumerate().filter_map(|(i,p)| {
-        p.to_lowercase().contains(&query).then_some(i+1)
-    }).collect()
-}
-
 fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     let doc = Document::open(file)?;
     let count = doc.count();
@@ -471,6 +444,7 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     let mut f = Frame { inset:0, page:1, cols:0, rows:0, zoom:0, x:5000, y:0, fit_width:false, compact, cell_w:10, cell_h:20 };
     let mut side = Sidebar::default();
     let mut fit_override = None;
+    let mut history = History::default();
     let mut scroll_step = 0;
     let mut pan_step = 0;
     let mut windows_grid = false;
@@ -481,14 +455,13 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     let mut shown: Option<Frame> = None;
     let mut previous_area = None;
     let mut prefix = Vec::new();
-    let mut cache: VecDeque<(Frame, Rendered)> = VecDeque::new();
-    let prefetch = Prefetch::start(file.to_path_buf(), format.to_string());
+    let mut cache = FrameCache::new(file.to_path_buf(), format);
     let mut backwards = false;
     let mut digits = None::<usize>;
     let mut g = false;
     let mut query = None::<Vec<u8>>;
     let mut search_pages = Vec::new();
-    let mut search_text = None::<String>;
+    let mut search_text = None::<SearchText>;
     let mut notice = String::new();
     let mut needs_status = true;
 
@@ -510,13 +483,14 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
             f.fit_width = fit_width;
             f.y = 0;
         }
+        history.record(f,fit_override);
+        if let Some(old) = shown.filter(|old| old.page != f.page) {
+            backwards = f.page < old.page;
+        }
         let changed = shown != Some(f);
         if changed {
             if f.rows >= 2 {
-                let frame = if let Some(i) = cache.iter().position(|(k,_)| *k == f) {
-                    cache.remove(i).unwrap()
-                } else if let Some(bytes) = prefetch.get(f) { (f, bytes) }
-                else { (f, render(&doc, f, format)?) };
+                let frame = cache.get(&doc, f, format)?;
                 prefix.clear();
                 prefix.extend_from_slice(b"\x1b[?2026h");
                 let same_grid = shown.is_some_and(|p|
@@ -528,23 +502,16 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 match previous_area {
                     Some(_) if same_grid && format == "kitty" => (),
                     Some(old) if same_grid && format != "symbols" =>
-                        frame.1.area.clear_margins(old,f,&mut prefix),
+                        frame.area.clear_margins(old,f,&mut prefix),
                     _ => prefix.extend_from_slice(b"\x1b[H\x1b[2J"),
                 }
-                previous_area = Some(frame.1.area);
+                previous_area = Some(frame.area);
                 t.tty.write_all(&prefix)?;
-                scroll_step = frame.1.scroll_step;
-                pan_step = frame.1.pan_step;
-                full = frame.1.full;
-                t.tty.write_all(&frame.1.bytes)?;
-                cache.push_front(frame);
-                cache.truncate(CACHE);
-                let next = if backwards { f.page.checked_sub(1).filter(|p| *p > 0) }
-                    else { f.page.checked_add(1).filter(|p| *p <= count) };
-                if let Some(page) = next {
-                    let next = Frame { page, y:0, ..f };
-                    if f.zoom == 0 && !cache.iter().any(|(k,_)| *k == next) { prefetch.schedule(next); }
-                }
+                scroll_step = frame.scroll_step;
+                pan_step = frame.pan_step;
+                full = frame.full;
+                t.tty.write_all(&frame.bytes)?;
+                cache.remember(f, frame, backwards, count);
             } else {
                 previous_area = None;
                 t.tty.write_all(b"\x1b[?2026h\x1b[H\x1b[2J")?;
@@ -573,13 +540,19 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
             needs_status = false;
         }
         let Some(key) = t.byte()? else { continue; };
+        let mut seq = Vec::new();
         if key == 27 {
-            let mut seq = vec![27];
+            // Read CSI and SS3 once. Replaying their bytes as ordinary keys
+            // could turn a partial escape sequence into a history command.
+            seq.push(key);
             while seq.len() < 32 {
                 let Some(b) = t.byte()? else { break };
+                if seq.len() == 1 && !matches!(b,b'[' | b'O') {
+                    t.queued.push_front(b);
+                    break;
+                }
                 seq.push(b);
-                if (seq.len() == 2 && b != b'[') || (seq.len() == 3 && b != b'6' && b != b'<')
-                    || (seq.len() > 3 && !b.is_ascii_digit() && b != b';') { break; }
+                if seq.len() >= 3 && (0x40..=0x7e).contains(&b) { break; }
             }
             if seq.starts_with(b"\x1b[<") {
                 if query.is_some() { continue; }
@@ -592,7 +565,6 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                             if col >= f.inset-1 { side.toggle(Mode::Closed,&doc,f.page); }
                             else { side.switch(&doc,f.page); }
                         } else if let Some(page) = side.pick(row) {
-                            backwards = page < f.page;
                             f.page = page; f.y = 0; f.x = 5000;
                         }
                         continue;
@@ -623,13 +595,24 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 let up = button & 1 == 0;
                 if button & 16 != 0 || wheel_zoom {
                     f.zoom_at(full,col,row,up,t.zoom_steps(&seq)?);
-                } else if up {
-                    if scroll_step > 0 && f.y > 0 { f.y = f.y.saturating_sub(scroll_step); }
-                    else if f.page > 1 { f.page -= 1; f.y = 10000; backwards = true; }
-                } else if scroll_step > 0 && f.y < 10000 {
-                    f.y = (f.y+scroll_step).min(10000);
-                } else if f.page < count {
-                    f.page += 1; f.y = 0; backwards = false;
+                } else {
+                    t.read_pending()?;
+                    let start_page = f.page;
+                    loop {
+                        if up {
+                            if scroll_step > 0 && f.y > 0 { f.y = f.y.saturating_sub(scroll_step); }
+                            else if f.page > 1 { f.page -= 1; f.y = 10000; }
+                        } else if scroll_step > 0 && f.y < 10000 {
+                            f.y = (f.y+scroll_step).min(10000);
+                        } else if f.page < count {
+                            f.page += 1; f.y = 0;
+                        }
+                        // Only whole-page fit guarantees the same (zero) scroll
+                        // step on the next page. Otherwise refresh its layout first.
+                        if f.page != start_page && (f.fit_width || f.zoom != 0) { break; }
+                        if !t.queued.make_contiguous().starts_with(&seq) { break; }
+                        t.queued.drain(..seq.len());
+                    }
                 }
                 notice.clear();
                 digits = None;
@@ -642,7 +625,7 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 if !windows_grid { (f.cell_w,f.cell_h) = pair; }
                 continue;
             }
-            for &b in seq[1..].iter().rev() { t.queued.push_front(b); }
+            if seq.len() > 1 && query.is_some() { continue; }
         }
         drag = None;
         if key == 3 || key == 4 { break; }
@@ -652,13 +635,21 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 b'\r' | b'\n' => {
                     let q = String::from_utf8_lossy(q).to_string();
                     query = None;
-                    if search_text.is_none() {
+                    if search_text.is_none() && !q.trim().is_empty() {
                         #[cfg(not(target_os="linux"))]
-                        { search_text = Some(doc.text()); }
+                        let text = doc.text();
                         #[cfg(target_os="linux")]
-                        { search_text = Some(extract_text(file)?); }
+                        let text = match extract_text(file) {
+                            Ok(text) => text,
+                            Err(error) => {
+                                notice = format!("Search unavailable: {error}");
+                                needs_status = true;
+                                continue;
+                            }
+                        };
+                        search_text = Some(SearchText::new(&text));
                     }
-                    search_pages = hits(search_text.as_deref().unwrap_or(""), &q);
+                    search_pages = search_text.as_ref().map_or_else(Vec::new, |text| text.hits(&q));
                     if let Some(page) = search_pages.iter().copied().find(|p| *p >= f.page)
                         .or_else(|| search_pages.first().copied()) { f.page = page; f.y = 0; }
                     notice = format!("{} matched page(s)  n/N  ?  q", search_pages.len());
@@ -688,32 +679,24 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
             needs_status = true;
             continue;
         }
-        if f.inset>0 && key==27 && t.queued.front()!=Some(&b'[') {
+        if f.inset>0 && key==27 && seq.len()==1 {
             side.toggle(Mode::Closed,&doc,f.page);
             notice.clear();
             continue;
         }
         if side.focused {
             notice.clear();
-            match key {
-                b'j' => { side.move_by(1); continue; }
-                b'k' => { side.move_by(-1); continue; }
-                b'\r' | b'\n' => {
-                    if let Some(page) = side.jump() {
-                        backwards = page < f.page;
-                        f.page=page; f.y=0; f.x=5000;
-                    } else { notice="No internal destination".into(); }
+            match (key,seq.as_slice()) {
+                (b'j',_) | (27,b"\x1b[B" | b"\x1bOB") => { side.move_by(1); continue; }
+                (b'k',_) | (27,b"\x1b[A" | b"\x1bOA") => { side.move_by(-1); continue; }
+                (27,b"\x1b[C" | b"\x1b[D" | b"\x1bOC" | b"\x1bOD") => {
+                    side.switch(&doc,f.page);
                     continue;
                 }
-                27 => {
-                    if t.byte()? == Some(b'[') {
-                        match t.byte()? {
-                            Some(b'A') => side.move_by(-1),
-                            Some(b'B') => side.move_by(1),
-                            Some(b'C' | b'D') => side.switch(&doc,f.page),
-                            _ => {}
-                        }
-                    }
+                (b'\r' | b'\n',_) => {
+                    if let Some(page) = side.jump() {
+                        f.page=page; f.y=0; f.x=5000;
+                    } else { notice="No internal destination".into(); }
                     continue;
                 }
                 _ => { side.focused=false; side.dirty=true; }
@@ -726,11 +709,16 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
         }
         let last_number = digits.take();
         notice.clear();
+        if matches!(key,b'[' | b']') {
+            history.step(key==b']', &mut f, &mut fit_override);
+            g = false; needs_status = true;
+            continue;
+        }
         let was = f.page;
         match key {
             b'q' => break,
             b'j' | b' ' | b'k' => {
-                let steps = if f.compact { t.repeats(&[key])? } else { 1 };
+                let steps = t.repeats(&[key])?;
                 if key == b'k' { f.page = f.page.saturating_sub(steps).max(1); }
                 else { f.page = (f.page+steps).min(count); }
             }
@@ -761,21 +749,20 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
                 if let Some(p) = next { f.page = *p; }
             }
             b'?' => notice = HELP.into(),
-            // Consume a common CSI arrow without accidentally interpreting its bytes as commands.
-            27 => if t.byte()? == Some(b'[') {
-                match t.byte()? {
-                    Some(b'A') if scroll_step > 0 => f.y = f.y.saturating_sub(scroll_step),
-                    Some(b'B') if scroll_step > 0 => f.y = (f.y+scroll_step).min(10000),
-                    Some(b'C') if pan_step > 0 => f.x = (f.x+pan_step).min(10000),
-                    Some(b'D') if pan_step > 0 => f.x = f.x.saturating_sub(pan_step),
-                    Some(b'A') => f.page = f.page.saturating_sub(1).max(1),
-                    Some(b'B') => f.page = (f.page+1).min(count),
-                    _ => {}
-                }
+            27 => match seq.as_slice() {
+                b"\x1b[A" | b"\x1bOA" if scroll_step > 0 => f.y = f.y.saturating_sub(scroll_step),
+                b"\x1b[B" | b"\x1bOB" if scroll_step > 0 => f.y = (f.y+scroll_step).min(10000),
+                b"\x1b[C" | b"\x1bOC" if pan_step > 0 => f.x = (f.x+pan_step).min(10000),
+                b"\x1b[D" | b"\x1bOD" if pan_step > 0 => f.x = f.x.saturating_sub(pan_step),
+                b"\x1b[A" | b"\x1bOA" | b"\x1b[5~" => f.page = f.page.saturating_sub(1).max(1),
+                b"\x1b[B" | b"\x1bOB" | b"\x1b[6~" => f.page = (f.page+1).min(count),
+                b"\x1b[H" | b"\x1bOH" | b"\x1b[1~" | b"\x1b[7~" => f.page = 1,
+                b"\x1b[F" | b"\x1bOF" | b"\x1b[4~" | b"\x1b[8~" => f.page = count,
+                _ => {}
             },
             _ => {}
         }
-        if was != f.page { backwards = f.page < was; f.y = 0; }
+        if was != f.page { f.y = 0; }
         g = false; needs_status = true;
     }
     if format == "kitty" {
@@ -787,7 +774,7 @@ fn main_view(file: &Path, format: &str, compact:bool) -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "leafpdf [-P PORT] FILE.pdf | [user@]host:path.pdf | -";
+const USAGE: &str = "leafpdf [OPTIONS] (FILE.pdf | [user@]host:path.pdf | -)";
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let mut compact = ["SSH_TTY","SSH_CONNECTION","SSH_CLIENT"].iter()
@@ -798,11 +785,11 @@ fn main() -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => {
-                println!("{USAGE}\n  leafpdf report.pdf\n  leafpdf work:report.pdf\n\nOptions: --ssh | --full-quality, --protocol auto|kitty|iterm2|sixel|symbols\n{HELP}");
+                println!("{USAGE}\n  leafpdf report.pdf\n  leafpdf work:report.pdf\n\n-P, --port PORT   SSH port (1-65535)\n  --ssh | --full-quality\n  --protocol auto|kitty|iterm2|sixel|symbols\n  --rex | --kitty | --iterm2 | --sixel | --symbols\n  -V, --version | --licenses | -h, --help\n{HELP}");
                 return Ok(());
             }
             Some("--licenses") => { print!("{}", include_str!("../licenses/libdeflate.txt")); return Ok(()); }
-            Some("-V" | "--version") => { println!("leafpdf 0.1.5"); return Ok(()); }
+            Some("-V" | "--version") => { println!("leafpdf {}", option_env!("CARGO_PKG_VERSION").unwrap_or("0.1.6")); return Ok(()); }
             Some("-P" | "--port") => {
                 port = Some(args.next().and_then(|s| s.to_str()?.parse::<std::num::NonZeroU16>().ok())
                     .ok_or("Expected SSH port 1-65535 after -P")?);
@@ -831,6 +818,24 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_evicts_old_visits_without_reverting_terminal_settings() {
+        let mut history = History::default();
+        let mut f = Frame { inset:0, page:1, cols:100, rows:36, zoom:2, x:3500, y:5000,
+            fit_width:true, compact:false, cell_w:10, cell_h:20 };
+        for page in 1..=130 {
+            f.page = page;
+            history.record(f,Some(true));
+        }
+        f.cols = 80;
+        f.compact = true;
+        let mut policy = None;
+        for _ in 0..130 { history.step(false,&mut f,&mut policy); }
+        assert_eq!((f.page, f.cols, f.compact, policy), (3, 80, true, Some(true)));
+        history.step(true,&mut f,&mut policy);
+        assert_eq!(f.page,4);
+    }
+
     #[test]
     fn mouse_anchor_stays_under_pointer() {
         let mut f = Frame { inset:0, page:1, cols:100, rows:36, zoom:0, x:5000, y:0,
@@ -872,12 +877,7 @@ mod tests {
         assert_eq!(cell_reply(b"\x1b[4;900;1600t"), None);
         assert_eq!(cell_reply(b"\x1b[6;0;14t"), None);
     }
-    #[test]
-    fn text_search_returns_one_based_pages_not_duplicate_occurrences() {
-        assert_eq!(hits("Rust RUST\x0cignored\x0cRust again", " rust "), vec![1,3]);
-        assert!(hits("hello", " ").is_empty());
-        assert_eq!(hits("甲\x0c乙", "乙"), vec![2]);
-    }
+
 }
 
 #[cfg(all(test,any(windows,target_os="macos")))]
@@ -897,7 +897,7 @@ fn native_pdf() {
     }
     assert!(a.pixels() != b.pixels());
     assert!(a.png(false).unwrap().len() > 100);
-    assert_eq!(hits(&doc.text(),"charlie"),[3]);
+    assert_eq!(SearchText::new(&doc.text()).hits("charlie"),[3]);
     let outline = doc.outline();
     assert_eq!(outline.len(),3);
     assert_eq!(outline[1].page,Some(2));

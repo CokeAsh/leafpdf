@@ -28,28 +28,38 @@ pub fn select(requested:&str) -> Result<&'static str> {
 
 fn base64(data:&[u8], out:&mut Vec<u8>) {
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in data.chunks(3) {
-        let a = chunk[0] as usize;
-        let b = chunk.get(1).copied().unwrap_or(0) as usize;
-        let c = chunk.get(2).copied().unwrap_or(0) as usize;
+    let mut chunks = data.chunks_exact(3);
+    for chunk in &mut chunks {
+        let (a,b,c) = (chunk[0] as usize,chunk[1] as usize,chunk[2] as usize);
         out.extend_from_slice(&[
             alphabet[a>>2], alphabet[(a&3)*16+(b>>4)],
-            if chunk.len()>1 { alphabet[(b&15)*4+(c>>6)] } else { b'=' },
-            if chunk.len()>2 { alphabet[c&63] } else { b'=' },
+            alphabet[(b&15)*4+(c>>6)], alphabet[c&63],
+        ]);
+    }
+    let tail = chunks.remainder();
+    if !tail.is_empty() {
+        let a = tail[0] as usize;
+        let b = tail.get(1).copied().unwrap_or(0) as usize;
+        out.extend_from_slice(&[
+            alphabet[a>>2], alphabet[(a&3)*16+(b>>4)],
+            if tail.len()==2 { alphabet[(b&15)*4] } else { b'=' }, b'=',
         ]);
     }
 }
 
 pub fn inline(page:&Image, f:Frame, format:&str, row:usize, id:u32) -> Result<Vec<u8>> {
     let png = page.png(f.compact)?;
-    let mut out = Vec::with_capacity(png.len()*4/3+256);
+    // Reserve for every chunk envelope too. Missing even one can double
+    // the allocation retained in the page cache on photo-heavy documents.
+    let (chunk_size, envelope) = if format == "kitty" { (3072,13) } else { (750_000,17) };
+    let mut out = Vec::with_capacity(png.len().div_ceil(3)*4 + png.len().div_ceil(chunk_size)*envelope + 256);
     let cols = page.width.div_ceil(f.cell_w as usize);
     let rows = page.height.div_ceil(f.cell_h as usize);
     write!(out,"\x1b[{row};{}H",page.left)?;
     if format == "kitty" {
         // Replace our previous image by ID. Quiet mode prevents replies
         // from being interpreted as keystrokes. C=1 keeps the cursor still.
-        let mut chunks = png.chunks(3072).peekable();
+        let mut chunks = png.chunks(chunk_size).peekable();
         let mut first = true;
         while let Some(chunk) = chunks.next() {
             out.extend_from_slice(b"\x1b_G");
@@ -63,13 +73,13 @@ pub fn inline(page:&Image, f:Frame, format:&str, row:usize, id:u32) -> Result<Ve
         }
     } else {
         let args = format!("inline=1;width={cols};height={rows};preserveAspectRatio=1");
-        if png.len() <= 750_000 {
+        if png.len() <= chunk_size {
             write!(out,"\x1b]1337;File={args}:")?;
             base64(&png,&mut out);
             out.push(7);
         } else {
             write!(out,"\x1b]1337;MultipartFile={args}\x07")?;
-            for chunk in png.chunks(750_000) {
+            for chunk in png.chunks(chunk_size) {
                 out.extend_from_slice(b"\x1b]1337;FilePart=");
                 base64(chunk,&mut out);
                 out.push(7);
@@ -113,4 +123,19 @@ pub fn symbols(page:&Image, f:Frame) -> Vec<u8> {
         out.extend_from_slice(b"\x1b[0m");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_padding_and_chunk_boundaries() {
+        for (size, expected) in ["","Zg==","Zm8=","Zm9v","Zm9vYg==","Zm9vYmE=","Zm9vYmFy"].iter().enumerate() {
+            let mut encoded = Vec::new();
+            super::base64(&b"foobar"[..size],&mut encoded);
+            assert_eq!(encoded,expected.as_bytes());
+        }
+        let mut encoded = Vec::new();
+        super::base64(&[255;3072],&mut encoded);
+        assert_eq!(encoded,vec![b'/';4096]);
+    }
 }

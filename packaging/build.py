@@ -83,6 +83,14 @@ def assemble(app):
     print(f"Verified {len(deps)} bundled shared objects")
 
 
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def package():
     if platform.machine() != "x86_64":
         raise RuntimeError("Expected x86_64 build machine")
@@ -92,16 +100,17 @@ def package():
         archive = tmp/(NAME+".tar.gz")
         run("tar","--sort=name","--mtime=@0","--owner=0","--group=0","--numeric-owner",
             "-czf",archive,"-C",tmp,NAME)
-        data = archive.read_bytes()
+        archive_digest = sha256(archive)
         header = (HERE/"portable.sh").read_text()
-        header = header.replace("@SHA256@",hashlib.sha256(data).hexdigest()).replace("@LINE@",str(header.count("\n")+1))
+        header = header.replace("@SHA256@",archive_digest).replace("@LINE@",str(header.count("\n")+1))
         exe = tmp/NAME.replace("leafpdf-","portable-")
-        exe.write_bytes(header.encode()+data)
+        with exe.open("wb") as output, archive.open("rb") as source:
+            output.write(header.encode())
+            shutil.copyfileobj(source, output, length=1024 * 1024)
         exe.chmod(0o755)
         archive.replace(OUT/archive.name)
         exe.replace(OUT/NAME)
-        for file in [OUT/NAME,OUT/archive.name]:
-            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        for file, digest in [(OUT/NAME,sha256(OUT/NAME)),(OUT/archive.name,archive_digest)]:
             (OUT/(file.name+".sha256")).write_text(f"{digest}  {file.name}\n")
             print(file,digest)
 
